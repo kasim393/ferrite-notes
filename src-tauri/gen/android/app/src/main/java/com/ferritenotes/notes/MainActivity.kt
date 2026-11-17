@@ -1,7 +1,12 @@
 package com.ferritenotes.notes
 
+import android.content.Context
 import android.os.Bundle
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -12,6 +17,26 @@ class MainActivity : TauriActivity() {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     keepAboveKeyboard(findViewById(android.R.id.content))
+  }
+
+  /**
+   * Android's WebView ignores window.print(), so "Share as PDF" calls
+   * `window.FerritePrint.print(title)` instead. The system print dialog prints
+   * the page with its print styles (only the note) and offers "Save as PDF".
+   */
+  override fun onWebViewCreate(webView: WebView) {
+    webView.addJavascriptInterface(PrintBridge(this, webView), "FerritePrint")
+  }
+
+  private class PrintBridge(private val activity: MainActivity, private val webView: WebView) {
+    @JavascriptInterface
+    fun print(title: String) {
+      webView.post {
+        val name = title.ifBlank { "Note" }
+        val printManager = activity.getSystemService(Context.PRINT_SERVICE) as PrintManager
+        printManager.print(name, webView.createPrintDocumentAdapter(name), PrintAttributes.Builder().build())
+      }
+    }
   }
 
   /**

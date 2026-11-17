@@ -161,6 +161,19 @@ async fn render_markdown(state: State<'_, AppState>, id: String) -> AppResult<St
     Ok(markdown::render(&body))
 }
 
+/// Opens the print dialog ("Share as PDF"). macOS's WebView ignores
+/// `window.print()`, so the UI calls this there; elsewhere it uses `window.print()`.
+#[tauri::command]
+async fn print_page(webview: tauri::Webview) -> AppResult<()> {
+    #[cfg(desktop)]
+    webview
+        .print()
+        .map_err(|e| AppError::Other(format!("Couldn't open the print dialog: {e}")))?;
+    #[cfg(mobile)]
+    let _ = webview;
+    Ok(())
+}
+
 #[tauri::command]
 async fn get_settings(state: State<'_, AppState>) -> AppResult<Settings> {
     Ok(state.settings()?.clone())
@@ -353,6 +366,7 @@ pub fn run() {
             purge_trash,
             search,
             render_markdown,
+            print_page,
             get_settings,
             set_settings,
             get_sync_status,

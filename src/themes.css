@@ -713,3 +713,108 @@
 :root[data-look='gaming'] .sidebar .new {
   clip-path: polygon(25% 0, 100% 0, 100% 75%, 75% 100%, 0 100%, 0 25%);
 }
+
+/*
+ * "Share as PDF": printing shows only `.print-sheet` (App.svelte), a copy of the
+ * note's preview in black on white, whatever the look. Plain values on purpose:
+ * paper doesn't follow the theme.
+ */
+.print-sheet {
+  display: none;
+}
+@media print {
+  @page {
+    margin: 16mm;
+  }
+  /* !important: styles.css loads later and pins these to one screen (height 100%, overflow hidden). */
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  .window {
+    display: none !important;
+  }
+  .print-sheet {
+    display: block;
+    color: #111;
+    background: #fff;
+    font: 11pt/1.55 -apple-system, 'Segoe UI', system-ui, Roboto, sans-serif;
+    overflow-wrap: anywhere;
+    /* Keep the code backgrounds even with "Background graphics" off. */
+    print-color-adjust: exact;
+  }
+  .print-sheet > p:first-child {
+    font-size: 1.5em;
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .print-sheet h1,
+  .print-sheet h2,
+  .print-sheet h3 {
+    line-height: 1.25;
+    margin: 1.2em 0 0.5em;
+    break-after: avoid;
+  }
+  .print-sheet > :first-child {
+    margin-top: 0;
+  }
+  .print-sheet img {
+    max-width: 100%;
+    height: auto;
+    break-inside: avoid;
+  }
+  .print-sheet a {
+    color: #1a4fb5;
+  }
+  .print-sheet code {
+    font-family: ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace;
+    font-size: 0.9em;
+    background: #f1f1f1;
+    padding: 0.1em 0.3em;
+    border-radius: 3px;
+  }
+  .print-sheet pre {
+    background: #f1f1f1;
+    padding: 10px 12px;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    break-inside: avoid;
+  }
+  .print-sheet pre code {
+    background: none;
+    padding: 0;
+  }
+  .print-sheet blockquote {
+    margin: 0;
+    padding-left: 12px;
+    border-left: 3px solid #ccc;
+    color: #555;
+  }
+  .print-sheet table {
+    border-collapse: collapse;
+  }
+  .print-sheet th,
+  .print-sheet td {
+    border: 1px solid #bbb;
+    padding: 4px 10px;
+  }
+  .print-sheet li:has(> input[type='checkbox']) {
+    list-style: none;
+    margin-left: -1.4em;
+  }
+  .print-sheet li:has(> input:checked) {
+    color: #777;
+  }
+  .print-sheet input[type='checkbox'] {
+    appearance: auto;
+    width: auto;
+    height: auto;
+    margin: 0 8px 0 0;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    vertical-align: middle;
+  }
+}

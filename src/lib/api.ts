@@ -70,6 +70,8 @@ export const api = {
   purgeTrash: () => invoke<void>('purge_trash'),
   search: (query: string) => invoke<NoteSummary[]>('search', { query }),
   renderMarkdown: (id: string) => invoke<string>('render_markdown', { id }),
+  /** macOS only: opens the print dialog (its WebView ignores window.print()). */
+  printPage: () => invoke<void>('print_page'),
   getSettings: () => invoke<Settings>('get_settings'),
   /** Returns the settings as saved (trimmed, URL normalized). */
   setSettings: (settings: Settings) => invoke<Settings>('set_settings', { settings }),

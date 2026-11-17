@@ -9,6 +9,7 @@
   import Icon from './lib/components/Icon.svelte';
   import SettingsDialog from './lib/components/SettingsDialog.svelte';
   import Titlebar from './lib/components/Titlebar.svelte';
+  import { printNote, printSheet } from './lib/print.svelte';
 
   /** Phones have no window frame to replace. */
   const desktop = !/Android|iPhone|iPad/.test(navigator.userAgent);
@@ -176,6 +177,9 @@
           <button onclick={() => store.togglePreview()} aria-label={previewLabel} title={previewLabel}>
             <Icon name={store.preview ? 'edit' : 'eye'} />
           </button>
+          <button onclick={() => printNote()} aria-label="Share as PDF" title="Share as PDF (print or save as PDF)">
+            <Icon name="printer" />
+          </button>
           <button
             class:on={note.pinned}
             onclick={() => store.togglePin()}
@@ -221,6 +225,9 @@
   {/if}
 </div>
 </div>
+
+<!-- Only visible when printing ("Share as PDF"); rendered and sanitized in Rust. -->
+<div class="print-sheet">{@html printSheet.html}</div>
 
 <style>
   .window {
