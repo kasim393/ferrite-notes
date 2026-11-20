@@ -89,6 +89,8 @@ class Store {
   /** Set by the editor so shortcuts can focus it. */
   focusEditor: () => void = () => {};
   focusSearch: () => void = () => {};
+  /** Set by the editor while it's open: find (and replace) in the note. */
+  openFind: (replace: boolean) => void = () => {};
 
   #pending: { id: string; body: string } | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;

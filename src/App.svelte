@@ -114,6 +114,8 @@
   }
 
   function onkeydown(e: KeyboardEvent) {
+    // The editor already handled it (Ctrl+F opens find in the note, Escape closes it).
+    if (e.defaultPrevented) return;
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     if (mod && !e.shiftKey && key === 'n') {
@@ -177,6 +179,15 @@
           <button onclick={() => store.togglePreview()} aria-label={previewLabel} title={previewLabel}>
             <Icon name={store.preview ? 'edit' : 'eye'} />
           </button>
+          {#if !store.preview}
+            <button
+              onclick={() => store.openFind(false)}
+              aria-label="Find and replace"
+              title="Find (Ctrl+F) and replace (Ctrl+H) in this note"
+            >
+              <Icon name="search" />
+            </button>
+          {/if}
           <button onclick={() => printNote()} aria-label="Share as PDF" title="Share as PDF (print or save as PDF)">
             <Icon name="printer" />
           </button>

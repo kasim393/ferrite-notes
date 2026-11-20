@@ -10,8 +10,10 @@
   onMount(() => {
     const editor = createEditor(host, body, (doc) => store.edit(doc));
     store.focusEditor = () => editor.focus();
+    store.openFind = (replace) => editor.find(replace);
     return () => {
       store.focusEditor = () => {};
+      store.openFind = () => {};
       editor.destroy();
     };
   });

@@ -7,7 +7,7 @@
   /*
    * Our own title bar (the window has `decorations: false`), drawn by the theme.
    * The bar itself drags the window; double-click maximizes (Tauri's drag region).
-   * macOS gets the three dots on the left; the other themes keep Windows' order on the right.
+   * macOS gets the three dots, the other themes Windows-style buttons; both on the right.
    */
   const win = getCurrentWindow();
 
@@ -34,14 +34,6 @@
 </script>
 
 <header class="titlebar" class:mac={store.look === 'macos'} data-tauri-drag-region>
-  {#if store.look === 'macos'}
-    <div class="dots">
-      <button class="dot close" onclick={close} aria-label="Close" title="Close"></button>
-      <button class="dot min" onclick={minimize} aria-label="Minimize" title="Minimize"></button>
-      <button class="dot max" onclick={toggleMaximize} aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'}></button>
-    </div>
-  {/if}
-
   <!-- Retro only (themes.css): a lamp showing save and sync activity. -->
   <span
     class="lamp"
@@ -52,7 +44,14 @@
 
   <span class="title" data-tauri-drag-region>{titles[store.look]}</span>
 
-  {#if store.look !== 'macos'}
+  {#if store.look === 'macos'}
+    <!-- On the right in Windows' order (minimize, maximize, close), as the user asked. -->
+    <div class="dots">
+      <button class="dot min" onclick={minimize} aria-label="Minimize" title="Minimize"></button>
+      <button class="dot max" onclick={toggleMaximize} aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'}></button>
+      <button class="dot close" onclick={close} aria-label="Close" title="Close"></button>
+    </div>
+  {:else}
     <div class="controls">
       <!-- Retro shows the printed .key-label instead of the icon (themes.css). -->
       <button onclick={minimize} aria-label="Minimize" title="Minimize">
@@ -93,6 +92,7 @@
   .dots {
     display: flex;
     gap: 8px;
+    margin-left: auto;
     padding: 0 14px;
   }
   .dot {

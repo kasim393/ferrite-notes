@@ -134,6 +134,12 @@ Run the Rust commands from `src-tauri/`, so `.cargo/config.toml` (the SQLite fla
   with **no strikethrough** (a deliberate choice). Typing `[]` at a line start makes a task.
   Mod-Enter works across a multi-line selection: all tasks → check all, or uncheck if all
   are checked; otherwise it turns non-task lines into tasks.
+- **Find and replace:** CodeMirror's search panel (`@codemirror/search`, styled in
+  `setup.ts`). Ctrl+F in the editor finds in the note (outside it, Ctrl+F still searches
+  notes), Ctrl+H focuses "replace", and a toolbar button opens it (for phones).
+- **Share as PDF:** the toolbar's printer button prints a hidden `.print-sheet` copy of the
+  preview, black on white (`@media print` in `themes.css`). Desktop: `window.print()`
+  (`print_page` in Rust on macOS). Android: `window.FerritePrint` in `MainActivity.kt`.
 - **Preview mode is remembered per note** (localStorage `ferrite:previewNotes`), never
   global.
 - **The HTML sanitizer (ammonia) stays.** Raw-HTML rendering is kept, sanitized.
@@ -187,14 +193,15 @@ Run the Rust commands from `src-tauri/`, so `.cargo/config.toml` (the SQLite fla
     Settings, and it depended on what was behind the window. The window is no longer
     transparent.
 - **Own title bar** (`decorations: false`, `Titlebar.svelte`, desktop only). It drags the
-  window (`data-tauri-drag-region`, double-click maximizes). macOS gets the three dots on
-  the left; the other looks get Windows-style buttons on the right. Each look styles it
+  window (`data-tauri-drag-region`, double-click maximizes). macOS gets the three dots,
+  the other looks Windows-style buttons; both on the right in Windows' order (minimize,
+  maximize, close), as the user asked (2026-11-20). Each look styles it
   with `--titlebar-*`. The accepted cost: no Windows 11 Snap Layouts
   menu on the maximize button, and no Alt+Space window menu.
 - **No typing sound.** It was built and then removed (2026-11-11), together with the idea
   of real Mechvibes-style recordings.
   - Fonts are system fonts only, nothing bundled: Segoe UI (macOS), Bahnschrift
-    (Gaming), Cascadia Mono / Consolas (Terminal), Georgia / Noto Serif (E-ink).
+    (Gaming and E-ink, since 2026-11-20), Cascadia Mono / Consolas (Terminal).
   - Rejected along the way: warm cream with terracotta (the old look), four calmer themes
     (Graphite, Field, Ferrofluid, Classic), Glass, and the Sci-fi and Blueprint ideas.
   - Opening `localhost:1420` in a normal browser fails ("reading 'invoke'"). That's
