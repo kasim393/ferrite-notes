@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
@@ -411,7 +410,16 @@ impl Sync {
     }
 }
 
-fn publish(app: &AppHandle, state: &AppState, update: impl FnOnce(&mut SyncStatus)) -> SyncStatus {
+/// What sync needs from the app around it, so the Tauri app and the Slint one
+/// (`slint-app/`) share this file.
+pub trait Host: Clone + Send + std::marker::Sync + 'static {
+    fn state(&self) -> &AppState;
+    fn sync_status(&self, status: &SyncStatus);
+    /// Notes changed on another device and were just pulled in.
+    fn notes_changed(&self, ids: &[String]);
+}
+
+fn publish(app: &impl Host, state: &AppState, update: impl FnOnce(&mut SyncStatus)) -> SyncStatus {
     let status = match state.sync.status.lock() {
         Ok(mut s) => {
             update(&mut s);
@@ -419,39 +427,39 @@ fn publish(app: &AppHandle, state: &AppState, update: impl FnOnce(&mut SyncStatu
         }
         Err(_) => SyncStatus::default(),
     };
-    let _ = app.emit("sync-status", &status);
+    app.sync_status(&status);
     status
 }
 
 /// Runs one full sync now and returns the resulting status.
-pub async fn sync_once(app: &AppHandle) -> SyncStatus {
-    let state = app.state::<AppState>();
+pub async fn sync_once(app: &impl Host) -> SyncStatus {
+    let state = app.state();
     let _running = state.sync.running.lock().await;
 
     let Some(cfg) = state.sync_config() else {
-        return publish(app, &state, |s| *s = SyncStatus::default());
+        return publish(app, state, |s| *s = SyncStatus::default());
     };
-    publish(app, &state, |s| {
+    publish(app, state, |s| {
         s.state = SyncState::Syncing;
         s.message = None;
     });
 
-    match run(&state, &cfg).await {
+    match run(state, &cfg).await {
         Ok(changed) => {
             if !changed.is_empty() {
-                let _ = app.emit("notes-changed", &changed);
+                app.notes_changed(&changed);
             }
-            publish(app, &state, |s| {
+            publish(app, state, |s| {
                 s.state = SyncState::Idle;
                 s.last_synced_at = Some(now_ms());
                 s.message = None;
             })
         }
-        Err(SyncError::Offline(msg)) => publish(app, &state, |s| {
+        Err(SyncError::Offline(msg)) => publish(app, state, |s| {
             s.state = SyncState::Offline;
             s.message = Some(msg);
         }),
-        Err(SyncError::Failed(msg)) => publish(app, &state, |s| {
+        Err(SyncError::Failed(msg)) => publish(app, state, |s| {
             s.state = SyncState::Error;
             s.message = Some(msg);
         }),
@@ -460,7 +468,7 @@ pub async fn sync_once(app: &AppHandle) -> SyncStatus {
 
 /// Syncs on start, a few seconds after edits, on demand, and every 5 minutes;
 /// failures retry with exponential backoff (5 s → 10 s → … → 5 min).
-pub async fn run_loop(app: AppHandle, mut rx: mpsc::UnboundedReceiver<Trigger>) {
+pub async fn run_loop(app: impl Host, mut rx: mpsc::UnboundedReceiver<Trigger>) {
     let mut due: Option<Instant> = Some(Instant::now());
     let mut last_sync: Option<Instant> = None;
     let mut retry_at: Option<Instant> = None;

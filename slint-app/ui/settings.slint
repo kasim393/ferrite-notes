@@ -1,0 +1,156 @@
+import { Theme, Icons, Icon, IconButton, PushButton, Field } from "theme.slint";
+
+export struct LookTile { value: string, label: string, bg: color, side: color, accent: color, text: color }
+
+export global SettingsPage {
+    in property <[LookTile]> looks;
+    in property <string> mode;
+    in property <bool> has-modes;
+    in property <bool> portable;
+    in property <string> data-dir;
+    in property <string> exported;
+    in property <string> sync-status;
+    in property <bool> sync-on;
+    in-out property <string> url;
+    in-out property <string> token;
+    callback set-look(value: string);
+    callback set-mode(value: string);
+    callback export;
+    callback save-sync;
+    callback turn-off-sync;
+    callback sync-now;
+}
+
+component Heading inherits Text {
+    font-size: 12px;
+    font-weight: 700;
+    color: Theme.p.muted;
+}
+component Hint inherits Text {
+    font-size: 13px;
+    color: Theme.p.muted;
+    wrap: word-wrap;
+}
+component Mode inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    property <bool> on: SettingsPage.mode == root.value;
+    height: 28px;
+    border-radius: Theme.p.radius-sm;
+    background: root.on ? Theme.p.bg : transparent;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text { text: root.label; font-size: 15px; color: root.on ? Theme.p.text : Theme.p.muted; vertical-alignment: center; }
+    }
+    TouchArea { clicked => { SettingsPage.set-mode(root.value); } }
+}
+
+export component SettingsDialog inherits Rectangle {
+    callback close;
+    background: #00000059;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(480px, parent.width - 32px);
+        height: min(parent.height - 32px, body.preferred-height + 2px);
+        border-radius: Theme.p.radius-lg;
+        border-width: 1px;
+        border-color: Theme.p.border;
+        background: Theme.p.bg;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000050;
+        clip: true;
+        TouchArea { }
+
+        Flickable {
+            x: 1px; y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            content-height: body.preferred-height;
+            mouse-drag-pan-enabled: false;
+            body := VerticalLayout {
+                width: parent.width;
+                HorizontalLayout {
+                    padding-left: 20px; padding-right: 12px; padding-top: 12px;
+                    Text { text: "Settings"; font-size: 16.5px; font-weight: 700; color: Theme.p.text; vertical-alignment: center; horizontal-stretch: 1; }
+                    IconButton { path: Icons.close; label: "Close"; clicked => { root.close(); } }
+                }
+                VerticalLayout {
+                    padding: 20px; padding-top: 12px; padding-bottom: 16px; spacing: 10px;
+                    Heading { text: "THEME"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for l in SettingsPage.looks: Rectangle {
+                            height: 74px;
+                            horizontal-stretch: 1;
+                            border-radius: Theme.p.radius;
+                            border-width: 1.5px;
+                            border-color: Theme.look == l.value ? Theme.p.accent : transparent;
+                            background: pick.has-hover ? Theme.p.surface : transparent;
+                            Rectangle {
+                                x: 6px; y: 6px; width: parent.width - 12px; height: 40px;
+                                border-radius: Theme.p.radius-sm;
+                                border-width: 1px;
+                                border-color: Theme.p.border;
+                                background: l.bg;
+                                clip: true;
+                                Rectangle { x: 0; width: 34%; background: l.side; }
+                                Rectangle { x: 34% * parent.width + 6px; y: 8px; width: 66% * parent.width - 12px; height: 4px; border-radius: 2px; background: l.text; }
+                                Rectangle { x: 34% * parent.width + 6px; y: 16px; width: (66% * parent.width - 12px) * 0.7; height: 4px; border-radius: 2px; background: l.text.with-alpha(0.45); }
+                                Rectangle { x: 34% * parent.width + 6px; y: 24px; width: (66% * parent.width - 12px) * 0.4; height: 4px; border-radius: 2px; background: l.accent; }
+                            }
+                            Text { y: 51px; text: l.label; font-size: 12.75px; color: Theme.p.text; }
+                            pick := TouchArea { clicked => { SettingsPage.set-look(l.value); } }
+                        }
+                    }
+                    if SettingsPage.has-modes: HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            border-radius: Theme.p.radius;
+                            background: Theme.p.surface-2;
+                            HorizontalLayout {
+                                padding: 2px;
+                                Mode { label: "System"; value: "system"; }
+                                Mode { label: "Light"; value: "light"; }
+                                Mode { label: "Dark"; value: "dark"; }
+                            }
+                        }
+                    }
+                    if !SettingsPage.has-modes: Hint { text: "This theme is always dark."; }
+                }
+                Rectangle { height: 1px; background: Theme.p.border; }
+                VerticalLayout {
+                    padding: 20px; padding-top: 12px; padding-bottom: 16px; spacing: 10px;
+                    Heading { text: "YOUR NOTES"; }
+                    Hint { text: SettingsPage.portable ? "Portable mode. Notes are saved next to the app in:" : "Notes are saved in:"; }
+                    Text { text: SettingsPage.data-dir; font-family: Theme.mono; font-size: 12px; color: Theme.p.text; wrap: char-wrap; }
+                    Hint { text: "Export saves every note as a plain .md file in one zip, readable in any text editor. Trashed notes go in a Trash folder."; }
+                    if SettingsPage.exported != "": Hint { text: "Exported to " + SettingsPage.exported; }
+                    HorizontalLayout {
+                        alignment: end;
+                        PushButton { text: "Export all notes"; clicked => { SettingsPage.export(); } }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.p.border; }
+                VerticalLayout {
+                    padding: 20px; padding-top: 12px; padding-bottom: 16px; spacing: 10px;
+                    Heading { text: "SYNC"; }
+                    Hint { text: "Sync uses your own free Cloudflare server. Run npm run setup in the worker folder once; it prints the URL and token to paste here on every device."; }
+                    Text { text: "Sync URL"; font-size: 13px; color: Theme.p.text; }
+                    Field { fill: Theme.p.surface; text <=> SettingsPage.url; placeholder: "https://ferrite-notes-sync.you.workers.dev"; }
+                    Text { text: "Sync token"; font-size: 13px; color: Theme.p.text; }
+                    Field { fill: Theme.p.surface; text <=> SettingsPage.token; secret: true; }
+                    Hint { text: SettingsPage.sync-status; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        if SettingsPage.sync-on: PushButton { text: "Turn off sync"; clicked => { SettingsPage.turn-off-sync(); } }
+                        if SettingsPage.sync-on: PushButton { text: "Sync now"; clicked => { SettingsPage.sync-now(); } }
+                        PushButton { text: "Save"; primary: true; clicked => { SettingsPage.save-sync(); } }
+                    }
+                }
+            }
+        }
+    }
+}

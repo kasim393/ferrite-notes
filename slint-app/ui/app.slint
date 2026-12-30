@@ -1,0 +1,403 @@
+import { ListView, Palette as SystemPalette } from "std-widgets.slint";
+import { Theme, Palette, Icons, Icon, IconButton, PushButton, Field } from "theme.slint";
+import { Note, NoteView, TextPiece, RectPiece, BoxPiece, Thumb } from "note.slint";
+import { SettingsDialog, SettingsPage, LookTile } from "settings.slint";
+
+export { Theme, Palette, Note, TextPiece, RectPiece, BoxPiece, SettingsPage, LookTile }
+
+export struct Row {
+    id: string, title: string,
+    // The snippet, split around the first search match.
+    before: string, match: string, after: string,
+    tasks: string, all-done: bool, pinned: bool, time: string, tall: bool,
+}
+
+export global App {
+    in property <[Row]> rows;
+    in property <string> current;
+    in property <bool> has-note;
+    in property <bool> deleted;
+    in property <bool> pinned;
+    in property <bool> preview;
+    in property <bool> trash;
+    in-out property <string> query;
+    in property <string> save-status: "Saved";
+    in property <bool> save-failed;
+    in property <string> sync-label: "Sync off";
+    in property <color> sync-dot;
+    in property <bool> sync-on;
+    in-out property <bool> collapsed;
+    in-out property <bool> settings-open;
+    in-out property <string> error;
+
+    callback open(id: string);
+    callback create;
+    callback search;
+    callback set-trash(on: bool);
+    callback toggle-preview;
+    callback toggle-pin;
+    callback delete;
+    callback restore;
+    callback empty-trash;
+    callback back;
+    callback sync-now;
+    callback open-settings;
+    callback toggle-sidebar;
+    /// Raised by Rust to put the cursor in the search box.
+    in-out property <int> search-requests;
+    callback shortcut(text: string, ctrl: bool, shift: bool, in-note: bool) -> bool;
+}
+
+component Dot inherits Rectangle {
+    in property <color> fill;
+    in property <string> label;
+    callback clicked;
+    width: 12px;
+    accessible-role: button;
+    accessible-label: root.label;
+    Rectangle {
+        width: 12px; height: 12px; border-radius: 6px;
+        background: touch.has-hover ? root.fill.darker(20%) : root.fill;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component WinButton inherits Rectangle {
+    in property <string> path;
+    in property <length> size: 16px;
+    in property <bool> danger;
+    in property <string> label;
+    callback clicked;
+    width: 46px;
+    accessible-role: button;
+    accessible-label: root.label;
+    background: !touch.has-hover ? transparent : root.danger ? #e81123 : Theme.p.surface-2;
+    Icon { path: root.path; size: root.size; tint: root.danger && touch.has-hover ? #ffffff : Theme.p.bar-text; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Link inherits Rectangle {
+    in property <string> text;
+    in property <color> dot;
+    in property <bool> has-dot;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.text;
+    HorizontalLayout {
+        padding-left: 4px;
+        spacing: 6px;
+        if root.has-dot: Rectangle {
+            width: 7px;
+            Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: root.dot; }
+        }
+        Text { text: root.text; font-size: 12.75px; color: touch.has-hover ? Theme.p.text : Theme.p.muted; vertical-alignment: center; }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component TitleBar inherits Rectangle {
+    in property <bool> maximized;
+    callback minimize;
+    callback maximize;
+    callback close;
+    property <bool> mac: Theme.look == "macos";
+    height: 34px;
+    background: Theme.p.bar-bg;
+    WindowMoveArea { }
+    Text {
+        x: (parent.width - self.width) / 2;
+        height: 100%;
+        text: Theme.look == "cyber" ? "FERRITE NOTES" : "Ferrite Notes";
+        color: Theme.p.bar-text;
+        font-size: 12px;
+        font-weight: Theme.p.bar-weight;
+        letter-spacing: Theme.p.bar-tracking;
+        vertical-alignment: center;
+    }
+    if root.mac: HorizontalLayout {
+        x: parent.width - self.width;
+        width: self.preferred-width;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        Dot { fill: #febc2e; label: "Minimize"; clicked => { root.minimize(); } }
+        Dot { fill: #28c840; label: "Maximize"; clicked => { root.maximize(); } }
+        Dot { fill: #ff5f57; label: "Close"; clicked => { root.close(); } }
+    }
+    if !root.mac: HorizontalLayout {
+        x: parent.width - self.width;
+        width: 138px;
+        WinButton { path: Icons.minimize; label: "Minimize"; clicked => { root.minimize(); } }
+        WinButton { path: root.maximized ? Icons.unmaximize : Icons.maximize; size: 14px; label: "Maximize"; clicked => { root.maximize(); } }
+        WinButton { path: Icons.close; danger: true; label: "Close"; clicked => { root.close(); } }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.p.bar-border; }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 28px;
+    border-radius: Theme.p.radius-sm;
+    background: root.on ? Theme.p.surface-2 : transparent;
+    accessible-role: tab;
+    accessible-label: root.text;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        Text {
+            text: root.text;
+            font-size: 13.5px;
+            font-weight: root.on ? 600 : 400;
+            color: root.on ? Theme.p.text : Theme.p.muted;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component ListRow inherits Rectangle {
+    in property <Row> note;
+    property <bool> active: App.current == root.note.id;
+    property <color> soft: root.active ? Theme.p.selected-muted : Theme.p.muted;
+    height: root.note.tall ? 58px : 38px;
+    accessible-role: list-item;
+    accessible-label: root.note.title;
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        border-radius: Theme.p.radius;
+        border-width: 1px;
+        border-color: root.active ? Theme.p.selected-border : transparent;
+        background: root.active ? Theme.p.selected : touch.has-hover ? Theme.p.surface-2 : transparent;
+        if root.active && Theme.look == "cyber": Rectangle {
+            x: 0; width: 3px; background: #22e5ff;
+        }
+        HorizontalLayout {
+            y: 8px;
+            height: 20px;
+            padding-left: 11px;
+            padding-right: 11px;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.note.title;
+                font-weight: 600;
+                font-size: 15px;
+                overflow: elide;
+                color: root.active ? Theme.p.selected-text : Theme.p.text;
+                vertical-alignment: center;
+            }
+            if root.note.pinned: Rectangle {
+                width: 5px;
+                Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: root.active ? root.soft : Theme.p.accent; }
+            }
+            Text { text: root.note.time; font-size: 12px; color: root.soft; vertical-alignment: center; }
+        }
+        if root.note.tall: HorizontalLayout {
+            y: 31px;
+            height: 18px;
+            padding-left: 11px;
+            padding-right: 11px;
+            if root.note.tasks != "": HorizontalLayout {
+                padding-right: 6px;
+                Rectangle {
+                    border-radius: Theme.p.radius-sm;
+                    background: root.note.all-done ? transparent
+                        : (root.active ? Theme.p.selected-text : Theme.p.accent).with-alpha(0.17);
+                    HorizontalLayout {
+                        padding-left: root.note.all-done ? 0px : 6px;
+                        padding-right: self.padding-left;
+                        Text {
+                            text: root.note.tasks;
+                            font-size: 12px;
+                            color: root.note.all-done ? root.soft : root.active ? Theme.p.selected-text : Theme.p.accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if root.note.before != "": Text { text: root.note.before; font-size: 13px; color: root.soft; vertical-alignment: center; overflow: elide; horizontal-stretch: root.note.match == "" ? 1 : 0; }
+            if root.note.match != "": Rectangle {
+                background: Theme.p.mark;
+                border-radius: 2px;
+                HorizontalLayout { Text { text: root.note.match; font-size: 13px; color: root.active ? Theme.p.text : root.soft; vertical-alignment: center; } }
+            }
+            if root.note.match != "": Text { text: root.note.after; font-size: 13px; color: root.soft; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        }
+    }
+    touch := TouchArea { clicked => { App.open(root.note.id); } }
+}
+
+component Sidebar inherits Rectangle {
+    background: Theme.p.surface;
+    property <int> search-requests: App.search-requests;
+    changed search-requests => { search.focus-all(); }
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            padding-bottom: 8px;
+            spacing: 8px;
+            search := Field {
+                placeholder: App.trash ? "Search (notes only)" : "Search";
+                enabled: !App.trash;
+                text <=> App.query;
+                edited => { App.search(); }
+            }
+            Rectangle {
+                width: 34px;
+                border-radius: Theme.p.radius;
+                background: Theme.p.accent;
+                accessible-role: button;
+                accessible-label: "New note";
+                Icon { path: Icons.plus; tint: Theme.p.on-accent; }
+                TouchArea { clicked => { App.create(); } }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-bottom: 6px;
+            spacing: 4px;
+            alignment: start;
+            Tab { text: "Notes"; on: !App.trash; clicked => { App.set-trash(false); } }
+            Tab { text: "Trash"; on: App.trash; clicked => { App.set-trash(true); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            list := ListView {
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                for row in App.rows: ListRow { width: list.visible-width; note: row; }
+            }
+            if App.rows.length == 0: Text {
+                x: 18px; y: 16px;
+                text: App.query != "" ? "No matches." : App.trash ? "Trash is empty." : "No notes yet. Press Ctrl+N.";
+                color: Theme.p.muted;
+                font-size: 15px;
+            }
+            if list.content-height > list.height + 1px: Thumb {
+                x: parent.width - 10px;
+                height: parent.height;
+                view: list.height;
+                content: list.content-height;
+                offset <=> list.content-y;
+            }
+        }
+        Rectangle { height: 1px; background: Theme.p.border; }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            height: 38px;
+            if App.trash && App.rows.length > 0: Link { text: "Empty trash"; clicked => { App.empty-trash(); } }
+            if !(App.trash && App.rows.length > 0): Link {
+                text: App.sync-label;
+                dot: App.sync-dot;
+                has-dot: true;
+                clicked => { if App.sync-on { App.sync-now(); } else { App.open-settings(); } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                IconButton { width: 28px; height: 28px; icon-size: 16px; path: Icons.settings; label: "Settings"; clicked => { App.open-settings(); } }
+            }
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.p.border; }
+}
+
+export component AppWindow inherits Window {
+    title: "Ferrite Notes (Slint)";
+    icon: @image-url("../../src-tauri/icons/128x128.png");
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 360px;
+    min-height: 400px;
+    no-frame: true;
+    resize-border-width: 5px;
+    background: Theme.p.bg;
+    default-font-family: Theme.font;
+    default-font-size: 15px;
+    property <bool> narrow: root.width <= 700px;
+    callback close-app;
+    out property <bool> system-dark: SystemPalette.color-scheme == ColorScheme.dark;
+    callback system-theme-changed;
+    changed system-dark => { root.system-theme-changed(); }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        capture-key-pressed(e) => {
+            App.shortcut(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift, note-has-focus) ? accept : reject
+        }
+        property <bool> note-has-focus;
+        VerticalLayout {
+            x: 0px; // Out of the window's own sizing, which `narrow` depends on.
+            TitleBar {
+                maximized: root.maximized;
+                minimize => { root.minimized = true; }
+                maximize => { root.maximized = !root.maximized; }
+                close => { root.close-app(); }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                if (root.narrow ? !App.has-note : !App.collapsed): Sidebar {
+                    width: root.narrow ? root.width : 300px;
+                }
+                if !root.narrow || App.has-note: Rectangle {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        HorizontalLayout {
+                            height: 40px;
+                            padding: 4px;
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 2px;
+                            if !root.narrow: IconButton { path: Icons.sidebar; label: App.collapsed ? "Show sidebar (Ctrl+B)" : "Hide sidebar (Ctrl+B)"; clicked => { App.toggle-sidebar(); } }
+                            if root.narrow: IconButton { path: Icons.back; label: "Back to list"; clicked => { App.back(); } }
+                            if App.has-note: Text {
+                                text: "  " + App.save-status;
+                                font-size: 12px;
+                                color: App.save-failed ? Theme.p.danger : Theme.p.muted;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if App.has-note && App.deleted: IconButton { path: Icons.restore; label: "Restore"; clicked => { App.restore(); } }
+                            if App.has-note && !App.deleted: IconButton { path: App.preview ? Icons.edit : Icons.eye; label: App.preview ? "Edit (Ctrl+P)" : "Preview (Ctrl+P)"; clicked => { App.toggle-preview(); } }
+                            if App.has-note && !App.deleted: IconButton { path: Icons.pin; on: App.pinned; filled: App.pinned; label: App.pinned ? "Unpin (Ctrl+Shift+P)" : "Pin (Ctrl+Shift+P)"; clicked => { App.toggle-pin(); } }
+                            if App.has-note && !App.deleted: IconButton { path: Icons.trash; label: "Move to trash"; clicked => { App.delete(); } }
+                        }
+                        Rectangle { height: 1px; background: Theme.p.border; }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            if App.has-note: view := NoteView {
+                                changed has-focus => { keys.note-has-focus = self.has-focus; }
+                            }
+                            if !App.has-note: Text { text: "Select a note or press Ctrl+N"; color: Theme.p.muted; font-size: 15px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if App.settings-open: SettingsDialog {
+        width: 100%;
+        height: 100%;
+        close => { App.settings-open = false; }
+    }
+
+    if App.error != "": Rectangle {
+        y: parent.height - self.height - 16px;
+        width: min(self.preferred-width, parent.width - 32px);
+        height: 42px;
+        border-radius: Theme.p.radius;
+        background: Theme.p.danger;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            Text { text: App.error; color: Theme.p.bg; vertical-alignment: center; overflow: elide; font-size: 15px; }
+        }
+        TouchArea { clicked => { App.error = ""; } }
+    }
+}

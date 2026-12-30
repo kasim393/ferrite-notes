@@ -1,0 +1,220 @@
+import { Theme } from "theme.slint";
+
+// What src/doc.rs lays out, drawn with plain elements.
+export struct TextPiece {
+    x: length, y: length, w: length, h: length,
+    text: string, color: color, size: length, weight: int,
+    italic: bool, mono: bool, strike: bool,
+}
+export struct RectPiece { x: length, y: length, w: length, h: length, color: color, radius: length }
+export struct BoxPiece { x: length, y: length, checked: bool }
+
+export global Note {
+    in property <[TextPiece]> pieces;
+    in property <[RectPiece]> backs;
+    in property <[RectPiece]> selection;
+    in property <[BoxPiece]> boxes;
+    in property <RectPiece> caret;
+    in property <length> content-height;
+    in property <bool> editable;
+    in property <bool> empty;
+    in-out property <length> scroll;
+    in-out property <length> pane-width;
+    in-out property <length> pane-height;
+
+    callback resized;
+    callback scrolled;
+    /// 1, 2 or 3 clicks; `moving` while dragging.
+    callback pointer(x: length, y: length, clicks: int, shift: bool, moving: bool);
+    callback key(text: string, ctrl: bool, shift: bool) -> bool;
+    callback typed(text: string);
+
+    // Requests from Rust: raising a counter runs the matching `changed` handler in
+    // NoteView once Rust is done (a global's callbacks can only be set from Rust).
+    in-out property <int> focus-requests;
+    in-out property <int> paste-requests;
+    in-out property <int> copy-requests;
+    in-out property <int> url-requests;
+    in-out property <string> payload;
+    pure callback over-link(x: length, y: length) -> bool;
+}
+
+// Thin rounded scrollbar in the theme's colours.
+export component Thumb inherits Rectangle {
+    in property <length> view;
+    in property <length> content;
+    in-out property <length> offset;
+    property <length> size: max(28px, root.view / root.content * root.height);
+    property <length> grabbed;
+    width: 10px;
+    Rectangle {
+        x: 3px;
+        y: -root.offset / (root.content - root.view) * (root.height - root.size) + 3px;
+        width: 4px;
+        height: root.size - 6px;
+        border-radius: 2px;
+        background: touch.has-hover || touch.pressed ? Theme.p.scroll.with-alpha(min(1, Theme.p.scroll.to-hsv().alpha * 1.7)) : Theme.p.scroll;
+    }
+    touch := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.grabbed = root.offset; }
+        }
+        moved => {
+            root.offset = clamp(
+                root.grabbed - (self.mouse-y - self.pressed-y) / (root.height - root.size) * (root.content - root.view),
+                root.view - root.content, 0px);
+        }
+    }
+}
+
+export component NoteView inherits Rectangle {
+    background: Theme.p.bg;
+    clip: true;
+
+    public function grab-focus() { hidden.focus(); }
+    out property <bool> has-focus: hidden.has-focus;
+
+    property <length> page: flick.height;
+    changed width => { Note.pane-width = self.width; Note.pane-height = self.height; Note.resized(); }
+    changed height => { Note.pane-width = self.width; Note.pane-height = self.height; Note.resized(); }
+    init => {
+        Note.pane-width = self.width;
+        Note.pane-height = self.height;
+        Note.resized();
+    }
+
+    flick := Flickable {
+        width: 100%;
+        height: 100%;
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, Note.content-height);
+        content-y <=> Note.scroll;
+        changed content-y => { Note.scrolled(); }
+
+        for r in Note.backs: Rectangle {
+            x: r.x; y: r.y; width: r.w; height: r.h;
+            background: r.color;
+            border-radius: r.radius;
+        }
+        for r in Note.selection: Rectangle {
+            x: r.x; y: r.y; width: r.w; height: r.h;
+            background: r.color;
+        }
+        for t in Note.pieces: Text {
+            x: t.x; y: t.y; width: t.w + 6px; height: t.h;
+            text: t.text;
+            color: t.color;
+            font-size: t.size;
+            font-weight: t.weight;
+            font-italic: t.italic;
+            font-family: t.mono ? Theme.mono : Theme.font;
+            vertical-alignment: center;
+            if t.strike: Rectangle { y: t.h / 2; width: t.w; height: 1px; background: t.color; }
+        }
+        for b in Note.boxes: Rectangle {
+            x: b.x; y: b.y; width: 16px; height: 16px;
+            border-radius: Theme.p.check-radius;
+            border-width: 1.5px;
+            border-color: b.checked ? Theme.p.check-bg : Theme.p.check-border;
+            background: b.checked ? Theme.p.check-bg : transparent;
+            if b.checked: Path {
+                width: 12px; height: 12px;
+                viewbox-width: 16; viewbox-height: 16;
+                commands: "M3.5 8.5l3 3 6-7";
+                stroke: Theme.p.check-tick;
+                stroke-width: 1.7px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+        if Note.empty && Note.editable: Text {
+            x: 34px; y: 20px; height: 29px;
+            text: "First line is the title. Type [] for a task.";
+            color: Theme.p.muted;
+            font-size: 21px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if Note.editable && hidden.has-focus: Rectangle {
+            x: Note.caret.x; y: Note.caret.y; width: Note.caret.w; height: Note.caret.h;
+            background: blink.on ? Theme.p.accent : transparent;
+        }
+
+        touch := TouchArea {
+            property <int> clicks: 1;
+            property <duration> last;
+            property <bool> shift;
+            mouse-cursor: Note.over-link(self.mouse-x, self.mouse-y) ? MouseCursor.pointer
+                : Note.editable ? MouseCursor.text : MouseCursor.default;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    hidden.focus();
+                    blink.on = true;
+                    self.clicks = 1;
+                    self.shift = e.modifiers.shift;
+                    Note.pointer(self.mouse-x, self.mouse-y, 1, e.modifiers.shift, false);
+                }
+            }
+            moved => {
+                if self.pressed && self.clicks == 1 {
+                    Note.pointer(self.mouse-x, self.mouse-y, 1, true, true);
+                }
+            }
+            double-clicked => {
+                self.clicks = 2;
+                Note.pointer(self.mouse-x, self.mouse-y, 2, false, false);
+            }
+        }
+
+        // Takes the keyboard (and IME, and the clipboard) but never shows anything:
+        // whatever lands in it is handed to the editor and cleared.
+        hidden := TextInput {
+            x: Note.caret.x; y: Note.caret.y; width: 1px; height: max(1px, Note.caret.h);
+            opacity: 0;
+            single-line: false;
+            enabled: true;
+            accessible-role: text-input;
+            accessible-label: "Note text";
+            key-pressed(e) => {
+                blink.on = true;
+                Note.key(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift) ? accept : reject
+            }
+            edited => {
+                Note.typed(self.text);
+                self.text = "";
+            }
+        }
+    }
+
+    // Copies through the hidden field, so no clipboard library is needed.
+    function copy-out(text: string) {
+        hidden.text = text;
+        hidden.select-all();
+        hidden.copy();
+        hidden.text = "";
+    }
+    property <int> focus-requests: Note.focus-requests;
+    property <int> paste-requests: Note.paste-requests;
+    property <int> copy-requests: Note.copy-requests;
+    property <int> url-requests: Note.url-requests;
+    changed focus-requests => { hidden.focus(); }
+    changed paste-requests => { hidden.paste(); }
+    changed copy-requests => { copy-out(Note.payload); }
+    changed url-requests => { Platform.open-url(Note.payload); }
+
+    blink := Timer {
+        in-out property <bool> on: true;
+        interval: 500ms;
+        running: Note.editable && hidden.has-focus;
+        triggered => { self.on = !self.on; }
+    }
+
+    if flick.content-height > flick.height + 1px: Thumb {
+        x: parent.width - 10px;
+        height: parent.height;
+        view: flick.height;
+        content: flick.content-height;
+        offset <=> Note.scroll;
+    }
+}

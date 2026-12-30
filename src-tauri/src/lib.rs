@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::Connection;
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 use error::{AppError, AppResult};
 use notes::{ListFilter, Note, NoteSummary};
@@ -64,6 +64,18 @@ impl AppState {
 
     fn sync_on(&self) -> bool {
         self.sync_config().is_some()
+    }
+}
+
+impl sync::Host for AppHandle {
+    fn state(&self) -> &AppState {
+        Manager::state::<AppState>(self).inner()
+    }
+    fn sync_status(&self, status: &SyncStatus) {
+        let _ = self.emit("sync-status", status);
+    }
+    fn notes_changed(&self, ids: &[String]) {
+        let _ = self.emit("notes-changed", ids);
     }
 }
 
