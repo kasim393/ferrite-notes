@@ -60,6 +60,7 @@ scripts/package-portable.mjs builds release/Ferrite-Notes-<ver>-portable-windows
 scripts/gen-icon.py          draws src-tauri/icons/app-icon.png (then `npx tauri icon`)
 docs/screenshots/            README images, one per theme (taken from the real app)
 src-tauri/gen/android/       the generated Android project (MainActivity.kt has IME insets)
+slint-app/                   the Slint version of the app (see its README.md)
 ```
 
 ## Commands

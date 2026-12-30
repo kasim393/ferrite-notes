@@ -110,11 +110,9 @@ out. After a save, only that note's row in the list is read again.
 
 ## Keeping it small
 
-- `vendor/parley_engine` is Slint's text library without its 3 MB of word lists for Thai, Lao, Khmer,
-  Burmese, Chinese and Japanese, which Slint always turns on. The text looks the same, but a line may
-  break inside a Thai, Lao, Khmer or Burmese word, and a double click doesn't find words in any of
-  the six. When Slint moves to another parley version: copy that one here, and rename the feature
-  `complex-scripts` in `src/analysis.rs` to `word-lists` as in this copy. `cargo` warns when the copy
-  isn't used.
+- Slint's text library always brings about 3 MB of word lists for Thai, Lao, Khmer, Burmese, Chinese and
+  Japanese. A copy without them was tried and dropped on 2026-12-31: 7,000 lines to keep up to date for
+  2.9 MB. The exe, zip and APK sizes above were measured with that copy, so expect about 3 MB more
+  until the next release build is measured.
 - PDF, diagram and network crates are built with `opt-level = "z"` (0.6 MB less; making a PDF of
   1,000 lines went from 31 to 62 ms). Not the picture crates: those got two to three times slower.

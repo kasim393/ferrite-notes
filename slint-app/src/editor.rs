@@ -970,7 +970,6 @@ mod tests {
         assert_eq!(e.body(), "n");
     }
 
-    /// Our copy of the text library has no word lists for these languages.
     #[test]
     fn languages_without_spaces_still_wrap_and_select() {
         for text in ["ภาษาไทยเขียนติดกันโดยไม่มีช่องว่างระหว่างคำ".repeat(6), "中文文本没有空格。".repeat(20), "日本語のテキスト".repeat(20)] {

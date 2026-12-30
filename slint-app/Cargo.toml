@@ -44,12 +44,6 @@ webpki-root-certs = "1"
 [build-dependencies]
 slint-build = "1.19"
 
-# Slint's text library has 3 MB of word lists for Thai, Lao, Khmer, Burmese, Chinese and
-# Japanese. This is the same library with them left out: only the features in its Cargo.toml
-# differ. A new version of Slint needs a new copy, or Cargo warns that this one isn't used.
-[patch.crates-io]
-parley_engine = { path = "vendor/parley_engine" }
-
 # Same as the Tauri app, for a fair size comparison.
 [profile.release]
 codegen-units = 1
