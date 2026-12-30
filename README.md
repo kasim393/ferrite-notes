@@ -6,61 +6,66 @@
 
 Fast, light, offline-first notes for quick thoughts, task lists and bug lists.
 
-Windows · macOS · Linux · Android
+Windows · Android
 
 <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="80" alt="Made with Slint"></a>
 
 </div>
 
-![Ferrite Notes demo: typing a task list, ticking tasks, searching, and switching through the macOS, E-ink and Cyber themes](docs/demo.webp)
+![Ferrite Notes on Windows: a list of notes on the left, a task list open on the right](docs/screenshots/macos-light.webp)
 
-Ferrite Notes is a small notes app built with Rust and Tauri. It opens in about a third of a
-second, works fully offline, and keeps your notes as plain Markdown in a local SQLite
-database. If you want your notes on several devices, it syncs through a free Cloudflare
-Worker that **you** run, so nobody else ever holds your notes.
+Ferrite Notes is a small notes app written in Rust, with a native window made with
+[Slint](https://slint.dev). It opens in about a tenth of a second, uses about 11 MB of memory,
+works fully offline, and keeps your notes as plain Markdown in a local SQLite database. If you
+want your notes on several devices, it syncs through a free Cloudflare Worker that **you** run,
+so nobody else ever holds your notes.
 
 Ferrite Notes is inspired by [Simplenote](https://simplenote.com): the same idea of fast,
 plain notes that just sync, with tasks, themes and self-hosted sync added.
 
-> **We moved from Tauri to Slint**, for Windows and Android first: [why, with a
-> benchmark](#why-we-moved-from-tauri-to-slint). There is no Slint release yet. The downloads up
-> to 0.1.2 are the Tauri version, which is what the rest of this page describes.
+> **New: the app moved from Tauri to Slint** ([why, with a
+> benchmark](#why-we-moved-from-tauri-to-slint)). This page describes the Slint version. It has
+> no release yet, so for now you [build it yourself](#build-from-source).
 
 ## Features
 
 - **Tasks that click.** Type `[]` to start a task, click the box to tick it, or press
   `Ctrl+Enter` to tick every selected line. The list shows progress, like "2 of 5".
 - **Markdown, quietly.** Write plain text; switch a note to preview for headings, tables,
-  links and images.
+  links, images, coloured code and Mermaid diagrams, laid out like on GitHub.
+- **Find and replace** inside a note.
 - **Instant search** across every note (about 5 ms for 5,000 notes).
 - **Pin, trash and restore.** Trash empties itself after 30 days.
-- **Three themes:** macOS (light and dark), E-ink (day and night) and Cyber, a neon dark
-  theme. Each one draws its own title bar.
+- **Share as PDF.**
+- **Two themes:** macOS and E-ink, each light and dark.
 - **Offline first, optional sync** through your own free Cloudflare Worker.
 - **Portable mode:** run it from a USB stick; everything stays in a folder next to the app.
 - **Your data stays yours:** export every note as `.md` files in a zip, and get a daily
   backup of the last 7 days. No accounts, no tracking.
-- **Small:** about 7 MB installed, a 3.4 MB portable zip.
+- **Small:** one 15.5 MB program, an 8.2 MB portable zip. The Android app is 18.8 MB.
 
-## Themes
+## Screenshots
 
 | | |
 |---|---|
-| ![macOS light](docs/screenshots/macos-light.webp) | ![macOS dark](docs/screenshots/macos-dark.webp) |
-| macOS (light) | macOS (dark) |
-| ![E-ink: black on paper](docs/screenshots/eink-light.webp) | ![Cyber: dark violet with pink and cyan](docs/screenshots/cyber.webp) |
-| E-ink | Cyber |
+| ![macOS theme, dark](docs/screenshots/macos-dark.webp) | ![The preview: the same note with headings, tasks and links laid out](docs/screenshots/preview.webp) |
+| macOS (dark) | Preview |
+| ![E-ink theme, light: black on paper](docs/screenshots/eink-light.webp) | ![E-ink theme, dark](docs/screenshots/eink-dark.webp) |
+| E-ink (light) | E-ink (dark) |
 
-Pick one in **Settings** (the gear at the bottom of the sidebar). macOS and E-ink follow
-your system's light or dark mode, or you can fix one.
+Pick a theme in **Settings** (the gear at the bottom of the sidebar). Both follow your system's
+light or dark mode, or you can fix one.
 
 ## Download
 
-Get the latest version from the
-[Releases](https://github.com/kasim393/ferrite-notes/releases) page: an installer or a
-portable zip for Windows, an AppImage / `.deb` / `.rpm` for Linux, and a `.dmg` for macOS.
+The Slint version isn't on the [Releases](https://github.com/kasim393/ferrite-notes/releases) page
+yet. The latest release there, 0.1.1, is the older Tauri version: an installer or a portable zip
+for Windows, an AppImage / `.deb` / `.rpm` for Linux, and a `.dmg` for macOS.
 
-The builds aren't code-signed yet, so Windows SmartScreen may warn ("More info → Run
+If you use its portable version, you can switch and keep your notes: close the app, make a copy
+of the `data` folder, then replace `ferrite-notes.exe` with the new one.
+
+The released builds aren't code-signed yet, so Windows SmartScreen may warn ("More info → Run
 anyway") and macOS may need right-click → Open the first time. Instead, every file is
 built by GitHub Actions from this repository's public code, with a published checksum and
 a signed build attestation, so you can check exactly where it came from:
@@ -74,21 +79,26 @@ You can also compare a download with the `SHA256SUMS-*.txt` file in the release
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) (stable), [Node.js](https://nodejs.org) 20 or newer,
-and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system
-(on Windows: Microsoft C++ Build Tools and WebView2, which Windows 10 and 11 already have).
+You need [Rust](https://rustup.rs) (stable), and on Windows the Microsoft C++ Build Tools.
 
 ```bash
 git clone https://github.com/kasim393/ferrite-notes.git
-cd ferrite-notes
-npm install
-npm run tauri dev        # run the app with live reload
-npm run tauri build      # installers in src-tauri/target/release/bundle/
-npm run package:portable # Windows portable zip in release/
+cd ferrite-notes/slint-app
+cargo run --release      # build and run the app
+cargo test               # run the tests
+node package.mjs         # Windows portable zip in release/ (needs Node.js)
 ```
 
-Android needs Android Studio's SDK and NDK; see the Android notes in
-[CLAUDE.md](CLAUDE.md#whats-left) and the checklist in [TESTING.md](TESTING.md).
+For Android 10 or newer, you also need the Android SDK and NDK, a JDK, Node.js, and the Rust
+target `aarch64-linux-android`. Set `ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`, then:
+
+```bash
+node android/build.mjs   # target/android/ferrite-notes-arm64.apk
+```
+
+The app is signed with Android's debug key, which is fine for your own phone.
+macOS and Linux haven't been tried yet. To build the Tauri version, see the
+[`tauri` branch](https://github.com/kasim393/ferrite-notes/tree/tauri#build-from-source).
 
 ## Sync between devices (optional)
 
@@ -112,12 +122,11 @@ note, the other version is kept as a "Conflict copy".
 ## Portable mode
 
 Put an empty file named `portable` (or `portable.txt`) next to `ferrite-notes.exe`. The app
-then keeps all its data, including the WebView's, in a `data` folder beside it, and writes
-nothing else to the computer. The portable zip already includes this file.
+then keeps all its data in a `data` folder beside it. The portable zip already includes this file.
 
 ## Your data
 
-- Notes live in a SQLite database: `%APPDATA%\com.ferritenotes.notes` on Windows (or the
+- Notes live in a SQLite database: `%APPDATA%\com.ferritenotes.slint` on Windows (or the
   `data` folder in portable mode). **Settings → Your notes** shows the exact path.
 - **Export all notes** writes a zip of plain `.md` files that any editor can open.
 - A backup of the database is made once a day; the last 7 are kept in `backups/`.
@@ -129,16 +138,16 @@ nothing else to the computer. The portable zip already includes this file.
 | Keys | Action |
 |---|---|
 | `Ctrl+N` | New note |
-| `Ctrl+F` | Search |
+| `Ctrl+F` | Search all notes, or find in the note you're typing in |
+| `Ctrl+H` | Find and replace in the note |
 | `Ctrl+B` | Show or hide the sidebar |
 | `Ctrl+P` | Preview or edit |
 | `Ctrl+Shift+P` | Pin or unpin |
 | `Ctrl+Enter` | Tick or untick the task(s) on the selected lines |
 | `[]` at a line start | Start a task |
 | `Ctrl+Backspace` (outside the editor) | Move the note to the trash |
-| `Esc` | Clear the search |
-
-On macOS, use `Cmd` instead of `Ctrl`.
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Esc` | Close the find bar or clear the search |
 
 ## Why we moved from Tauri to Slint
 
@@ -166,15 +175,17 @@ else differs is in [slint-app/README.md](slint-app/README.md). The last Tauri-on
 
 ## How it's built
 
-- **Rust core** ([src-tauri](src-tauri)): SQLite with FTS5 search, sync client, export,
-  backups, Markdown rendering (pulldown-cmark, sanitized with ammonia).
-- **Slint interface** ([slint-app](slint-app)): the new native window, over the same Rust core.
-- **Tauri interface** ([src](src)): Svelte 5 and CodeMirror 6, plain CSS variables for themes, no UI
-  library.
+- **App** ([slint-app](slint-app)): the window, the editor, the preview and the PDFs, in Rust and
+  Slint, for Windows and Android.
+- **Core** ([src-tauri/src](src-tauri/src)): SQLite with FTS5 search, sync client, export and
+  backups, shared by both versions.
+- **Older Tauri interface** ([src](src)): Svelte 5 and CodeMirror 6. It stays here while the Slint
+  version is new.
 - **Sync server** ([worker](worker)): a Cloudflare Worker in TypeScript with D1.
 
-[CLAUDE.md](CLAUDE.md) explains the architecture and the reasons behind the main decisions;
-[PLAN.md](PLAN.md) is the original plan.
+[slint-app/README.md](slint-app/README.md) explains how the Slint version works and how it was
+measured. [CLAUDE.md](CLAUDE.md) has the reasons behind the main decisions, and
+[PLAN.md](PLAN.md) is the original plan; both were written for the Tauri version.
 
 ## Contributing
 
@@ -185,8 +196,10 @@ Bug reports, ideas and pull requests are welcome. Please read
 ## Thanks
 
 - [Simplenote](https://simplenote.com), the inspiration for an app that stays out of your way.
-- [Slint](https://slint.dev), [Tauri](https://tauri.app), [Svelte](https://svelte.dev), [CodeMirror](https://codemirror.net),
-  [SQLite](https://sqlite.org) and the other open-source projects this is built on.
+- [Slint](https://slint.dev), [SQLite](https://sqlite.org), [resvg](https://github.com/linebender/resvg),
+  [krilla](https://github.com/LaurenzV/krilla) and the other open-source projects this is built
+  on, and [Tauri](https://tauri.app), [Svelte](https://svelte.dev) and
+  [CodeMirror](https://codemirror.net), which the first version was built on.
 - [Lucide](https://lucide.dev) for the icons.
 
 ## Why "Ferrite"?
