@@ -8,6 +8,8 @@ Fast, light, offline-first notes for quick thoughts, task lists and bug lists.
 
 Windows · macOS · Linux · Android
 
+<a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="80" alt="Made with Slint"></a>
+
 </div>
 
 ![Ferrite Notes demo: typing a task list, ticking tasks, searching, and switching through the macOS, E-ink and Cyber themes](docs/demo.webp)
@@ -19,6 +21,10 @@ Worker that **you** run, so nobody else ever holds your notes.
 
 Ferrite Notes is inspired by [Simplenote](https://simplenote.com): the same idea of fast,
 plain notes that just sync, with tasks, themes and self-hosted sync added.
+
+> **Moving to Slint.** The app is getting a native interface made with [Slint](https://slint.dev),
+> in [slint-app](slint-app), for Windows and Android first. Releases up to 0.1.2 are the Tauri
+> version, which is what this page describes; its code is also kept on the `tauri` branch.
 
 ## Features
 
@@ -154,7 +160,7 @@ Bug reports, ideas and pull requests are welcome. Please read
 ## Thanks
 
 - [Simplenote](https://simplenote.com), the inspiration for an app that stays out of your way.
-- [Tauri](https://tauri.app), [Svelte](https://svelte.dev), [CodeMirror](https://codemirror.net),
+- [Slint](https://slint.dev), [Tauri](https://tauri.app), [Svelte](https://svelte.dev), [CodeMirror](https://codemirror.net),
   [SQLite](https://sqlite.org) and the other open-source projects this is built on.
 - [Lucide](https://lucide.dev) for the icons.
 
