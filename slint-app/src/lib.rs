@@ -95,7 +95,7 @@ impl sync::Host for Host {
 
 type Failure = Box<dyn std::error::Error>;
 
-/// Portable (a `portable` file next to the exe) or this experiment's own folder: never
+/// Portable (a `portable` file next to the exe) or this version's own folder: never
 /// the installed Tauri app's notes.
 #[cfg(not(target_os = "android"))]
 fn data_dir() -> AppResult<(PathBuf, bool)> {

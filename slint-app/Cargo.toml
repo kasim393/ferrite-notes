@@ -1,9 +1,14 @@
 [package]
 name = "ferrite-slint"
 version = "0.0.1"
-description = "Experiment: Ferrite Notes with a native Slint UI instead of a WebView"
+description = "Ferrite Notes with a native Slint interface"
 edition = "2021"
 publish = false
+
+# The library keeps its own name: `ferrite_slint` is what Android loads.
+[[bin]]
+name = "ferrite-notes"
+path = "src/main.rs"
 
 # The notes database, search, sync, export and backups are the Tauri app's own files
 # (src/lib.rs includes them from ../src-tauri/src), so these versions match its Cargo.toml.
@@ -43,6 +48,10 @@ webpki-root-certs = "1"
 
 [build-dependencies]
 slint-build = "1.19"
+
+# The icon and name inside the exe.
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 # Same as the Tauri app, for a fair size comparison.
 [profile.release]

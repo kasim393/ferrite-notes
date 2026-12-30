@@ -22,9 +22,9 @@ Worker that **you** run, so nobody else ever holds your notes.
 Ferrite Notes is inspired by [Simplenote](https://simplenote.com): the same idea of fast,
 plain notes that just sync, with tasks, themes and self-hosted sync added.
 
-> **Moving to Slint.** The app is getting a native interface made with [Slint](https://slint.dev),
-> in [slint-app](slint-app), for Windows and Android first. Releases up to 0.1.2 are the Tauri
-> version, which is what this page describes; its code is also kept on the `tauri` branch.
+> **We moved from Tauri to Slint**, for Windows and Android first: [why, with a
+> benchmark](#why-we-moved-from-tauri-to-slint). There is no Slint release yet. The downloads up
+> to 0.1.2 are the Tauri version, which is what the rest of this page describes.
 
 ## Features
 
@@ -140,11 +140,36 @@ nothing else to the computer. The portable zip already includes this file.
 
 On macOS, use `Cmd` instead of `Ctrl`.
 
+## Why we moved from Tauri to Slint
+
+A Tauri app draws its window with a web browser engine. For a small notes app, that engine was
+most of the start time and nearly all of the memory, and no tuning of our own code could change
+that. [Slint](https://slint.dev) draws the window itself, in the same Rust program. The notes
+database, search and sync are the same code in both.
+
+| | Tauri | Slint |
+|---|---|---|
+| Windows: start until the notes show | 0.40 s | **0.08 s** |
+| Windows: the same with 5,000 notes | 0.50 s | **0.10 s** |
+| Windows: memory | 112 MB | **11 MB** |
+| Windows: portable zip | **3.3 MB** | 8.2 MB |
+| Windows: processor time for 4 s of scrolling | **0.8 s** | 1.2 s |
+| Android: start until the notes show | 1.25 s | **0.32 s** |
+| Android: memory | 341 MB | **91 MB** |
+
+Measured on Windows 11 (i5-14400) and a motorola edge 70 fusion, in December 2026.
+
+What it costs: a bigger download, a little more work while scrolling, no Cyber theme, no screen
+reader support for the note text, and no macOS or Linux version yet. How it was measured and what
+else differs is in [slint-app/README.md](slint-app/README.md). The last Tauri-only code is on the
+`tauri` branch.
+
 ## How it's built
 
 - **Rust core** ([src-tauri](src-tauri)): SQLite with FTS5 search, sync client, export,
   backups, Markdown rendering (pulldown-cmark, sanitized with ammonia).
-- **UI** ([src](src)): Svelte 5 and CodeMirror 6, plain CSS variables for themes, no UI
+- **Slint interface** ([slint-app](slint-app)): the new native window, over the same Rust core.
+- **Tauri interface** ([src](src)): Svelte 5 and CodeMirror 6, plain CSS variables for themes, no UI
   library.
 - **Sync server** ([worker](worker)): a Cloudflare Worker in TypeScript with D1.
 

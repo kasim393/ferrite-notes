@@ -1,6 +1,6 @@
 // Builds the Android app with the SDK's own tools: one small Java class and the Rust library
 // need no Gradle.
-//   node android/build.mjs                  →  target/android/ferrite-slint-arm64.apk
+//   node android/build.mjs                  →  target/android/ferrite-notes-arm64.apk
 //   node android/build.mjs x86_64           (for an emulator)
 //   node android/build.mjs arm64 --quick    (bigger and slower app, but rebuilds in seconds)
 //   node android/build.mjs arm64 --check    (only checks that the Rust code compiles)
@@ -97,7 +97,7 @@ run(aapt, ['link', '-o', unsigned, '-I', platform, '--manifest', join(here, 'And
 run(join(jdk, 'bin/jar'), ['--update', '--file', unsigned, '-C', stage, 'classes.dex']);
 run(join(jdk, 'bin/jar'), ['--update', '--no-compress', '--file', unsigned, '-C', stage, 'lib']);
 
-const apk = join(out, `ferrite-slint-${abi}.apk`);
+const apk = join(out, `ferrite-notes-${abi}.apk`);
 run(join(tools, 'zipalign'), ['-f', '-P', '16', '4', unsigned, apk]);
 // Every Android developer's machine has this key, with these well-known passwords.
 const debugKey = join(homedir(), '.android/debug.keystore');

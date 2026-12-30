@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Its own package name: it installs next to the Tauri app and never touches that app's notes. -->
+<!-- Its own package name: it installs next to the Tauri app and never touches that app's notes.
+     Changing it would make Android install a new, empty app. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ferritenotes.slint">
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="Ferrite Slint"
+        android:label="Ferrite Notes"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/App"
         android:allowBackup="false"
