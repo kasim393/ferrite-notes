@@ -156,6 +156,25 @@ pub fn list(conn: &Connection, filter: ListFilter) -> AppResult<Vec<NoteSummary>
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// One live note as `list` shows it, and its place in that list.
+#[allow(dead_code)] // Only the Slint app updates single rows.
+pub fn list_place(conn: &Connection, id: &str) -> AppResult<(NoteSummary, usize)> {
+    let summary = conn
+        .prepare_cached(
+            "SELECT id, body, pinned, deleted, updated_at FROM notes WHERE id = ?1 AND deleted = 0",
+        )?
+        .query_row([id], |r| summary_from_row(r, false))
+        .optional()?
+        .ok_or(AppError::NotFound)?;
+    let above = conn
+        .prepare_cached(
+            "SELECT COUNT(*) FROM notes
+             WHERE deleted = 0 AND (pinned > ?1 OR (pinned = ?1 AND updated_at > ?2))",
+        )?
+        .query_row(params![summary.pinned, summary.updated_at], |r| r.get::<_, i64>(0))?;
+    Ok((summary, above as usize))
+}
+
 pub fn get(conn: &Connection, id: &str) -> AppResult<Note> {
     conn.prepare_cached(
         "SELECT id, body, pinned, deleted, updated_at FROM notes WHERE id = ?1 AND deleted < 2",
@@ -391,6 +410,28 @@ mod tests {
         assert!(toggle_line(body, 4).unwrap().ends_with("1. [x] numbered"));
         assert!(toggle_line(body, 0).is_none());
         assert!(toggle_line(body, 99).is_none());
+    }
+
+    #[test]
+    fn a_single_row_is_the_same_as_in_the_list() {
+        let conn = open_in_memory();
+        let ids: Vec<String> = (0..6).map(|_| create(&conn).unwrap().id).collect();
+        for (i, id) in ids.iter().enumerate() {
+            save(&conn, id, &format!("Note {i}\n- [x] a\n- [ ] b")).unwrap();
+        }
+        set_pinned(&conn, &ids[1], true).unwrap();
+        set_pinned(&conn, &ids[4], true).unwrap();
+        set_deleted(&conn, &ids[2], true).unwrap();
+        // Five minutes apart, and the first was edited on a device whose clock is ahead.
+        conn.execute("UPDATE notes SET updated_at = updated_at - rid * 300000 + (rid = 1) * 900000", []).unwrap();
+        save(&conn, &ids[3], "changed").unwrap();
+        let all = list(&conn, ListFilter::Notes).unwrap();
+        assert_eq!(all.len(), 5);
+        for (place, n) in all.iter().enumerate() {
+            let (row, at) = list_place(&conn, &n.id).unwrap();
+            assert_eq!((format!("{row:?}"), at), (format!("{n:?}"), place));
+        }
+        assert!(list_place(&conn, &ids[2]).is_err());
     }
 
     #[test]

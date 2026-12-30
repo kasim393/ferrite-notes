@@ -15,6 +15,10 @@ export global Theme {
     in property <string> look;
     in property <string> font;
     in property <string> mono;
+    /// On a phone: bigger things to press, and what a mouse does isn't there.
+    in property <bool> touch;
+    /// The on-screen keyboard is up.
+    in-out property <bool> keyboard;
 }
 
 // Paths adapted from Lucide (ISC licence), as in the Tauri app's Icon.svelte.
@@ -60,12 +64,13 @@ export component Icon inherits Rectangle {
 export component IconButton inherits Rectangle {
     in property <string> path;
     in property <string> label;
-    in property <length> icon-size: 18px;
+    in property <length> icon-size: Theme.touch ? 20px : 18px;
     in property <bool> on;
     in property <bool> filled;
     callback clicked;
-    width: 32px;
-    height: 32px;
+    in property <length> side: 32px;
+    width: Theme.touch ? 44px : root.side;
+    height: self.width;
     border-radius: Theme.p.radius-sm;
     background: touch.has-hover ? Theme.p.surface-2 : transparent;
     accessible-role: button;
@@ -81,14 +86,14 @@ export component IconButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    if root.label != "": Tooltip { Text { text: root.label; } }
+    if root.label != "" && !Theme.touch: Tooltip { Text { text: root.label; } }
 }
 
 export component PushButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
     callback clicked;
-    height: 32px;
+    height: Theme.touch ? 44px : 32px;
     border-radius: Theme.p.radius;
     border-width: root.primary ? 0px : 1px;
     border-color: Theme.p.border;
@@ -116,7 +121,7 @@ export component SmallButton inherits Rectangle {
     in property <string> label: root.text;
     in property <bool> on;
     callback clicked;
-    height: 28px;
+    height: Theme.touch ? 40px : 28px;
     border-radius: Theme.p.radius-sm;
     border-width: 1px;
     border-color: root.on || touch.has-hover ? Theme.p.accent : Theme.p.border;
@@ -145,7 +150,7 @@ export component Field inherits Rectangle {
     /// Enter was pressed.
     callback entered(shift: bool);
     public function focus-all() { input.focus(); input.select-all(); }
-    height: root.small ? 28px : 36px;
+    height: Theme.touch ? (root.small ? 40px : 44px) : root.small ? 28px : 36px;
     border-radius: root.small ? Theme.p.radius-sm : Theme.p.radius;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Theme.p.accent : Theme.p.border;

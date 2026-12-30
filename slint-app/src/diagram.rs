@@ -2,9 +2,12 @@
 //! copy of this program: a diagram that makes the library hang or crash then only ends that
 //! copy, and is shown as code instead.
 
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+#[cfg(not(target_os = "android"))]
+use std::{
+    io::{Read, Write},
+    process::{Command, Stdio},
+    time::Duration,
+};
 
 use mermaid_svg::Theme;
 use slint::Color;
@@ -12,11 +15,12 @@ use slint::Color;
 use crate::themes;
 
 /// The first argument that makes this program draw a diagram and end.
+#[cfg(not(target_os = "android"))]
 pub const ARGUMENT: &str = "--draw-diagram";
 /// The colours for a PDF.
 pub const PAPER: &str = "macos-light";
 
-const TIME_LIMIT: Duration = Duration::from_secs(3);
+const TIME_LIMIT_S: u32 = 3;
 const MAX_SOURCE: usize = 50_000;
 const SCHEME: &str = "mermaid-";
 
@@ -36,6 +40,11 @@ pub fn svg(style: &str, source: &str) -> Option<Vec<u8>> {
     if source.len() > MAX_SOURCE {
         return None;
     }
+    draw_apart(style, source)
+}
+
+#[cfg(not(target_os = "android"))]
+fn draw_apart(style: &str, source: &str) -> Option<Vec<u8>> {
     let mut command = Command::new(std::env::current_exe().ok()?);
     command.args([ARGUMENT, style]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -46,15 +55,63 @@ pub fn svg(style: &str, source: &str) -> Option<Vec<u8>> {
     }
     let mut child = command.spawn().ok()?;
     let sent = child.stdin.take().map(|mut pipe| pipe.write_all(source.as_bytes()));
-    let done = child.wait_with_output().ok()?; // It ends itself, at the latest after `TIME_LIMIT`.
+    let done = child.wait_with_output().ok()?; // It ends itself, at the latest after `TIME_LIMIT_S`.
     (matches!(sent, Some(Ok(()))) && done.status.success()).then_some(done.stdout)
 }
 
+/// An Android app has no program to start a second time, so its process splits in two instead.
+#[cfg(target_os = "android")]
+fn draw_apart(style: &str, source: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors, which nothing else owns yet.
+    let (from, to) = unsafe {
+        if libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return None;
+        }
+        (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1]))
+    };
+    // SAFETY: the child has only this thread. It uses nothing another thread may have locked
+    // (Android's `malloc` is made ready for this by `fork`), and never returns from here.
+    let child = unsafe { libc::fork() };
+    if child < 0 {
+        return None;
+    }
+    if child == 0 {
+        unsafe {
+            // Crashes and the alarm only end this process, without Android's crash report.
+            for signal in [libc::SIGABRT, libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGTRAP, libc::SIGALRM] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            libc::alarm(TIME_LIMIT_S);
+        }
+        let svg = render(style, source).unwrap_or_default();
+        let mut left = svg.as_bytes();
+        while !left.is_empty() {
+            let sent = unsafe { libc::write(to.as_raw_fd(), left.as_ptr().cast(), left.len()) };
+            if sent <= 0 {
+                break;
+            }
+            left = &left[sent as usize..];
+        }
+        unsafe { libc::_exit(if left.is_empty() && !svg.is_empty() { 0 } else { 1 }) }
+    }
+    drop(to); // So reading ends when the child does.
+    let mut svg = Vec::new();
+    let read = std::fs::File::from(from).read_to_end(&mut svg);
+    let mut status = 0;
+    let ended = unsafe { libc::waitpid(child, &mut status, 0) };
+    (read.is_ok() && ended == child && libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0).then_some(svg)
+}
+
 /// The other process: the source comes in through stdin, and the SVG goes out through stdout.
+#[cfg(not(target_os = "android"))]
 pub fn draw_and_end(style: &str) -> ! {
     // Also ends it when the app itself is gone by then.
     std::thread::spawn(|| {
-        std::thread::sleep(TIME_LIMIT);
+        std::thread::sleep(Duration::from_secs(TIME_LIMIT_S.into()));
         std::process::exit(2);
     });
     let mut source = String::new();
@@ -115,7 +172,7 @@ fn theme(style: &str) -> Theme {
         git_palette: many(lines.clone()),
         xychart_palette: many(lines),
         pie_stroke: Some(bg.into()),
-        font_family: if eink { "Bahnschrift, Segoe UI, sans-serif" } else { "Segoe UI, sans-serif" }.into(),
+        font_family: if eink { "Bahnschrift, Segoe UI, Roboto, sans-serif" } else { "Segoe UI, Roboto, sans-serif" }.into(),
         ..if dark { Theme::dark() } else { Theme::default_theme() }
     }
 }

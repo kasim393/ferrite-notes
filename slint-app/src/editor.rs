@@ -11,10 +11,18 @@ const LINE_HEIGHT: f32 = 24.0;
 /// Typing pauses longer than this start a new undo step.
 const UNDO_PAUSE: Duration = Duration::from_millis(600);
 
-struct Snapshot {
-    lines: Vec<String>,
+/// One undo (or redo) step: what to put back, last change first, and the cursor before it.
+struct Step {
+    changes: Vec<Change>,
     anchor: Pos,
     head: Pos,
+}
+
+/// `count` lines from `start` took the place of the lines in `old`.
+struct Change {
+    start: usize,
+    count: usize,
+    old: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +47,46 @@ pub enum Key {
     Tab,
 }
 
+/// See `Editor::field`. Positions are bytes in `text`.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Field {
+    pub text: String,
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Field {
+    /// The difference to a later text: where it starts, what is gone and what is new there.
+    fn change<'a>(&'a self, new: &'a Self) -> (usize, &'a str, &'a str) {
+        let same = |(a, b): &(char, char)| a == b;
+        let len = |(c, _): (char, char)| c.len_utf8();
+        let start: usize = self.text.chars().zip(new.text.chars()).take_while(same).map(len).sum();
+        let (a, b) = (&self.text[start..], &new.text[start..]);
+        let end: usize = a.chars().rev().zip(b.chars().rev()).take_while(same).map(len).sum();
+        (start, &a[..a.len() - end], &b[..b.len() - end])
+    }
+
+    /// Where the cursor is when the keyboard has made this into `text`, but doesn't say: what
+    /// comes after the cursor stays, if it can.
+    pub fn follow(&self, text: String) -> Self {
+        let rest = &self.text[self.head..];
+        let at = if self.anchor == self.head && text.ends_with(rest) {
+            text.len() - rest.len()
+        } else {
+            let new = Self { text: text.clone(), ..Self::default() };
+            let (start, _, added) = self.change(&new);
+            start + added.len()
+        };
+        Self { text, anchor: at, head: at }
+    }
+
+    /// How much was changed to get to `new`.
+    pub fn distance(&self, new: &Self) -> usize {
+        let (_, gone, added) = self.change(new);
+        gone.len() + added.len()
+    }
+}
+
 #[derive(Default)]
 pub struct Editor {
     lines: Vec<String>,
@@ -47,20 +95,25 @@ pub struct Editor {
     pub head: Pos,
     /// Where Up/Down aim, so passing a short line doesn't lose the column.
     goal_x: Option<f32>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     last_edit: Option<(Kind, Instant)>,
 }
 
 impl Editor {
-    pub fn load(&mut self, fonts: &mut Fonts, body: &str) {
+    /// Another text. `relayout` comes next, unless it isn't going to be shown.
+    pub fn load(&mut self, body: &str) {
         self.lines = split(body);
         self.undo.clear();
         self.redo.clear();
         self.last_edit = None;
         self.goal_x = None;
-        self.relayout(fonts, self.doc.width);
-        (self.anchor, self.head) = (self.clamp(Pos::default()), self.clamp(Pos::default()));
+        (self.anchor, self.head) = (Pos::default(), Pos::default());
+    }
+
+    /// The text is laid out. Without that there is nothing to edit or to point at.
+    pub fn ready(&self) -> bool {
+        self.doc.paras.len() == self.lines.len()
     }
 
     pub fn body(&self) -> String {
@@ -71,6 +124,54 @@ impl Editor {
         let mut in_code = false;
         let lines = self.lines.iter().enumerate().map(|(i, l)| shown_line(i, l, &mut in_code)).collect();
         self.doc.set(fonts, lines, width);
+    }
+
+    /// Puts `new` in the place of `count` lines, and lays out only those. Returns the old ones.
+    fn swap(&mut self, fonts: &mut Fonts, start: usize, count: usize, new: Vec<String>) -> Vec<String> {
+        let added = new.len();
+        let old: Vec<String> = self.lines.splice(start..start + count, new).collect();
+        let fences = |lines: &[String]| lines.iter().filter(|l| is_fence(l)).count();
+        let new = &self.lines[start..start + added];
+        if fences(&old) % 2 != fences(new) % 2 {
+            // A code block starts or ends here, which changes every line after it.
+            self.relayout(fonts, self.doc.width);
+            return old;
+        }
+        let mut in_code = fences(&self.lines[..start]) % 2 == 1;
+        let lines = new.iter().enumerate().map(|(i, l)| shown_line(start + i, l, &mut in_code)).collect();
+        self.doc.splice(fonts, start..start + count, lines);
+        old
+    }
+
+    /// `swap` that can be undone, as a part of the step `remember` has started.
+    fn change(&mut self, fonts: &mut Fonts, start: usize, count: usize, new: Vec<String>) {
+        let added = new.len();
+        let old = self.swap(fonts, start, count, new);
+        let Some(step) = self.undo.last_mut() else { return };
+        match step.changes.last_mut() {
+            // More typing in the same lines: what they were before is known already.
+            Some(c) if (c.start, c.count) == (start, count) => c.count = added,
+            _ => step.changes.push(Change { start, count: added, old }),
+        }
+    }
+
+    /// Runs `f` on copies of these lines and puts those that changed in their place.
+    fn change_each(&mut self, fonts: &mut Fonts, lines: impl IntoIterator<Item = usize>, mut f: impl FnMut(usize, &mut String)) {
+        let mut changed: Vec<(usize, String)> = Vec::new();
+        for i in lines {
+            let mut line = self.lines[i].clone();
+            f(i, &mut line);
+            if line != self.lines[i] {
+                changed.push((i, line));
+            }
+        }
+        // As one stretch, so that many lines cost one layout.
+        let (Some(first), Some(last)) = (changed.first().map(|c| c.0), changed.last().map(|c| c.0)) else { return };
+        let mut new = self.lines[first..=last].to_vec();
+        for (i, line) in changed {
+            new[i - first] = line;
+        }
+        self.change(fonts, first, last + 1 - first, new);
     }
 
     fn clamp(&self, p: Pos) -> Pos {
@@ -137,7 +238,7 @@ impl Editor {
         self.last_edit = Some((kind, now));
         self.redo.clear();
         if !joins {
-            self.undo.push(Snapshot { lines: self.lines.clone(), anchor: self.anchor, head: self.head });
+            self.undo.push(Step { changes: Vec::new(), anchor: self.anchor, head: self.head });
             if self.undo.len() > 200 {
                 self.undo.remove(0);
             }
@@ -147,14 +248,14 @@ impl Editor {
     pub fn undo(&mut self, fonts: &mut Fonts, redo: bool) -> bool {
         let from = if redo { &mut self.redo } else { &mut self.undo };
         let Some(s) = from.pop() else { return false };
-        let now = Snapshot {
-            lines: std::mem::replace(&mut self.lines, s.lines),
-            anchor: self.anchor,
-            head: self.head,
-        };
-        if redo { self.undo.push(now) } else { self.redo.push(now) }
+        let mut back = Step { changes: Vec::new(), anchor: self.anchor, head: self.head };
+        for c in s.changes.into_iter().rev() {
+            let count = c.old.len();
+            let old = self.swap(fonts, c.start, c.count, c.old);
+            back.changes.push(Change { start: c.start, count, old });
+        }
+        if redo { self.undo.push(back) } else { self.redo.push(back) }
         self.last_edit = None;
-        self.relayout(fonts, self.doc.width);
         (self.anchor, self.head) = (self.clamp(s.anchor), self.clamp(s.head));
         true
     }
@@ -167,8 +268,7 @@ impl Editor {
         let last = new.len() - 1;
         let cursor = new[last].len();
         new[last].push_str(&tail);
-        self.lines.splice(a.0..=b.0, new);
-        self.relayout(fonts, self.doc.width);
+        self.change(fonts, a.0, b.0 + 1 - a.0, new);
         self.head = self.shown(a.0 + last, cursor);
         self.anchor = self.head;
         self.goal_x = None;
@@ -204,8 +304,8 @@ impl Editor {
     pub fn toggle_box(&mut self, fonts: &mut Fonts, para: usize) {
         if let Some((mark, checked)) = task_marker(&self.lines[para]) {
             self.remember(Kind::Other);
-            self.lines[para].replace_range(mark..mark + 1, if checked { " " } else { "x" });
-            self.relayout(fonts, self.doc.width);
+            let mark = mark..mark + 1;
+            self.change_each(fonts, [para], |_, l| l.replace_range(mark.clone(), if checked { " " } else { "x" }));
         }
     }
 
@@ -222,21 +322,17 @@ impl Editor {
         }
         self.remember(Kind::Other);
         let (sa, sh) = (self.until_end(self.anchor), self.until_end(self.head));
-        let marks: Vec<_> = picked.iter().map(|&i| task_marker(&self.lines[i])).collect();
-        if marks.iter().all(Option::is_some) {
-            let check = marks.iter().flatten().any(|(_, done)| !done);
-            for (&i, (mark, _)) in picked.iter().zip(marks.into_iter().flatten()) {
-                self.lines[i].replace_range(mark..mark + 1, if check { "x" } else { " " });
+        let marks = || picked.iter().map(|&i| task_marker(&self.lines[i]));
+        let all = marks().all(|m| m.is_some());
+        let check = marks().flatten().any(|(_, done)| !done);
+        self.change_each(fonts, picked, |_, line| match task_marker(line) {
+            Some((mark, _)) if all => line.replace_range(mark..mark + 1, if check { "x" } else { " " }),
+            Some(_) => {}
+            None => {
+                let (at, bullet) = item_prefix(line);
+                line.insert_str(at, if bullet { "[ ] " } else { "- [ ] " });
             }
-        } else {
-            for (&i, mark) in picked.iter().zip(&marks) {
-                if mark.is_none() {
-                    let (at, bullet) = item_prefix(&self.lines[i]);
-                    self.lines[i].insert_str(at, if bullet { "[ ] " } else { "- [ ] " });
-                }
-            }
-        }
-        self.relayout(fonts, self.doc.width);
+        });
         self.anchor = self.at_from_end(self.anchor.para, sa);
         self.head = self.at_from_end(self.head.para, sh);
     }
@@ -313,15 +409,14 @@ impl Editor {
         self.remember(Kind::Other);
         let (a, b) = self.range();
         let (sa, sh) = (self.until_end(self.anchor), self.until_end(self.head));
-        for l in &mut self.lines[a.para..=b.para] {
+        self.change_each(fonts, a.para..=b.para, |_, l| {
             if back {
                 let n = l.bytes().take(2).take_while(|c| *c == b' ').count();
                 l.replace_range(..n, "");
             } else {
                 l.insert_str(0, "  ");
             }
-        }
-        self.relayout(fonts, self.doc.width);
+        });
         self.anchor = self.at_from_end(self.anchor.para, sa);
         self.head = self.at_from_end(self.head.para, sh);
     }
@@ -400,14 +495,89 @@ impl Editor {
         let all = self.matches(query, case);
         if !all.is_empty() {
             self.remember(Kind::Other);
-            for &(i, a, b) in all.iter().rev() {
-                self.lines[i].replace_range(a..b, with);
-            }
-            self.relayout(fonts, self.doc.width);
+            let mut lines: Vec<usize> = all.iter().map(|m| m.0).collect();
+            lines.dedup();
+            self.change_each(fonts, lines, |i, line| {
+                let first = all.partition_point(|m| m.0 < i);
+                let last = all.partition_point(|m| m.0 <= i);
+                for &(_, a, b) in all[first..last].iter().rev() {
+                    line.replace_range(a..b, with);
+                }
+            });
             self.head = self.clamp(self.head);
             self.anchor = self.head;
         }
         all.len()
+    }
+
+    // ---- On-screen keyboard ----
+
+    /// What a phone's keyboard gets to see and change: the shown text of the cursor's line,
+    /// with the selection in it. Nothing while several lines are selected; typing then
+    /// replaces them.
+    pub fn field(&self) -> Field {
+        match self.doc.paras.get(self.head.para) {
+            Some(p) if self.anchor.para == self.head.para => {
+                Field { text: p.line.text.clone(), anchor: self.anchor.byte, head: self.head.byte }
+            }
+            _ => Field::default(),
+        }
+    }
+
+    /// The keyboard changed that text, or moved the cursor in it: it corrects words after
+    /// they are typed, so only the difference is known. Returns whether the text changed.
+    pub fn set_field(&mut self, fonts: &mut Fonts, new: &Field) -> bool {
+        let old = self.field();
+        if *new == old || self.doc.paras.is_empty() {
+            return false;
+        }
+        let para = self.head.para;
+        let several = self.anchor.para != para;
+        if new.text == old.text {
+            if !several {
+                (self.anchor, self.head) = (self.clamp(Pos { para, byte: new.anchor }), self.clamp(Pos { para, byte: new.head }));
+                (self.goal_x, self.last_edit) = (None, None);
+            }
+            return false;
+        }
+        let (start, gone, added) = old.change(new);
+        if !several {
+            self.head = Pos { para, byte: start + gone.len() };
+            // One character less is a backspace, which also takes a checkbox away.
+            let backspace = added.is_empty() && gone.chars().count() == 1;
+            self.anchor = if backspace { self.head } else { Pos { para, byte: start } };
+            if added.is_empty() {
+                self.erase(fonts, false, false);
+            }
+        }
+        self.add(fonts, added);
+        // The keyboard knows best where the cursor is, unless the line became another one.
+        if self.head.para == para && self.doc.paras[para].line.text == new.text {
+            (self.anchor, self.head) = (self.clamp(Pos { para, byte: new.anchor }), self.clamp(Pos { para, byte: new.head }));
+        }
+        true
+    }
+
+    /// The same for a change that was made before the keyboard got the line we gave it: `heard`
+    /// is what it had. Only what was typed counts, and goes to the cursor.
+    pub fn set_late_field(&mut self, fonts: &mut Fonts, heard: &Field, new: &Field) -> bool {
+        let (_, _, added) = heard.change(new);
+        self.add(fonts, added);
+        !added.is_empty()
+    }
+
+    fn add(&mut self, fonts: &mut Fonts, added: &str) {
+        // Enter arrives as text, sometimes together with the word before it.
+        let (words, enter) = match added.strip_suffix('\n') {
+            Some(rest) if !rest.contains('\n') => (rest, true),
+            _ => (added, false),
+        };
+        if !words.is_empty() {
+            self.insert(fonts, words);
+        }
+        if enter {
+            self.enter(fonts);
+        }
     }
 
     // ---- Cursor ----
@@ -516,16 +686,20 @@ fn item_prefix(line: &str) -> (usize, bool) {
 
 // ---- Source line → styled line ----
 
+/// Starts or ends a code block.
+fn is_fence(source: &str) -> bool {
+    source.trim_start().starts_with("```")
+}
+
 fn shown_line(index: usize, source: &str, in_code: &mut bool) -> Line {
     let mut line = Line {
         text: source.to_string(),
         size: SIZE,
         line_height: LINE_HEIGHT,
-        source_line: index,
         ..Default::default()
     };
     let mono = Style { mono: true, ..Default::default() };
-    if source.trim_start().starts_with("```") {
+    if is_fence(source) {
         *in_code = !*in_code;
         line.base = Style { ink: Ink::Muted, ..mono };
         return line;
@@ -585,12 +759,12 @@ fn inline(text: &str, from: usize, base: Style, out: &mut Vec<Span>) {
     let mut i = from;
     while i < text.len() {
         let rest = &text[i..];
-        let pair = [("**", 0), ("~~", 1), ("`", 2), ("*", 3), ("_", 3)].into_iter().find_map(|(m, k)| {
+        let pair = [("**", 0), ("__", 0), ("~~", 1), ("`", 2), ("*", 3), ("_", 3)].into_iter().find_map(|(m, k)| {
             let inner = rest.strip_prefix(m)?;
-            let word_before = text[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+            let word_before = text[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
             let len = inner.find(m).filter(|&n| n > 0)?;
             let tight = !inner.starts_with(' ') && !inner[..len].ends_with(' ');
-            (tight && !(m == "_" && word_before)).then_some((m.len(), k, len))
+            (tight && !(m.starts_with('_') && word_before)).then_some((m.len(), k, len))
         });
         if let Some((m, kind, len)) = pair {
             let style = match kind {
@@ -635,14 +809,28 @@ mod tests {
     fn editor(body: &str) -> (Editor, Fonts) {
         let mut fonts = Fonts::for_tests();
         let mut e = Editor::default();
+        e.load(body);
         e.relayout(&mut fonts, 600.0);
-        e.load(&mut fonts, body);
         (e, fonts)
     }
 
     fn at(e: &mut Editor, para: usize, byte: usize) {
         e.anchor = Pos { para, byte };
         e.head = e.anchor;
+    }
+
+    #[test]
+    fn colours_bold_in_both_spellings() {
+        let styled = |text: &str| {
+            let mut spans = vec![];
+            inline(text, 0, Style::default(), &mut spans);
+            spans.into_iter().map(|s| (text[s.range].to_string(), s.style.bold, s.style.italic)).collect::<Vec<_>>()
+        };
+        for m in ["**", "__"] {
+            let mark = (m.to_string(), true, false);
+            assert_eq!(styled(&format!("{m}b c{m}")), [mark.clone(), ("b c".into(), true, false), mark]);
+        }
+        assert!(styled("snake__case__name").is_empty());
     }
 
     #[test]
@@ -734,6 +922,158 @@ mod tests {
         assert_eq!(e.body(), "oat milk\n- [x] oat milk, É x\ntea");
         e.undo(&mut f, false);
         assert_eq!(e.body(), "Milk\n- [x] milk, É x\ntea");
+    }
+
+    #[test]
+    fn a_phone_keyboard_edits_the_line() {
+        let field = |text: &str, at: usize| Field { text: text.into(), anchor: at, head: at };
+        let (mut e, mut f) = editor("Title\n- [ ] buy mlk\nend");
+        at(&mut e, 1, 7);
+        assert_eq!(e.field(), field("buy mlk", 7));
+        // A word is corrected after it was typed.
+        assert!(e.set_field(&mut f, &field("buy milk ", 9)));
+        assert_eq!((e.body().as_str(), e.head), ("Title\n- [ ] buy milk \nend", Pos { para: 1, byte: 9 }));
+        // Only the cursor moves.
+        assert!(!e.set_field(&mut f, &field("buy milk ", 3)));
+        assert_eq!(e.head.byte, 3);
+        // Typed twice the same: the cursor is where the keyboard says.
+        assert!(e.set_field(&mut f, &field("buyy milk ", 3)));
+        assert_eq!(e.head.byte, 3);
+        assert!(e.set_field(&mut f, &field("buy milk", 8)));
+        // Enter, alone or with the word before it.
+        assert!(e.set_field(&mut f, &field("buy milk\n", 9)));
+        assert_eq!(e.body(), "Title\n- [ ] buy milk\n- [ ] \nend");
+        assert_eq!(e.field(), field("", 0));
+        assert!(e.set_field(&mut f, &field("eggs\n", 5)));
+        assert_eq!(e.body(), "Title\n- [ ] buy milk\n- [ ] eggs\n- [ ] \nend");
+        // Typed right after Enter, before the keyboard knew of the new line.
+        assert!(e.set_late_field(&mut f, &field("eggs\n", 5), &field("eggs\nm", 6)));
+        assert_eq!(e.field(), field("m", 1));
+        assert!(!e.set_late_field(&mut f, &field("eggs\n", 5), &field("eggs", 4)));
+        assert!(e.set_field(&mut f, &field("", 0)));
+        // `[]` makes a task here too.
+        e.key(&mut f, Key::Enter, false, false, 100.0);
+        assert!(e.set_field(&mut f, &field("[", 1)));
+        assert!(e.set_field(&mut f, &field("[]", 2)));
+        assert_eq!(e.body(), "Title\n- [ ] buy milk\n- [ ] eggs\n- [ ] \nend");
+        // A word being typed: the keyboard doesn't tell where in it the cursor is.
+        let old = field("be here", 1);
+        assert_eq!(old.follow("bee here".into()), field("bee here", 2));
+        assert_eq!(old.follow("e here".into()), field("e here", 0));
+        assert_eq!(old.follow("being here".into()), field("being here", 5));
+        // Over a selection of several lines.
+        e.select_all();
+        assert_eq!(e.field(), Field::default());
+        assert!(e.set_field(&mut f, &field("né", 3)));
+        assert_eq!((e.body().as_str(), e.field()), ("né", field("né", 3)));
+        assert!(e.set_field(&mut f, &field("n", 1)));
+        assert_eq!(e.body(), "n");
+    }
+
+    /// Our copy of the text library has no word lists for these languages.
+    #[test]
+    fn languages_without_spaces_still_wrap_and_select() {
+        for text in ["ภาษาไทยเขียนติดกันโดยไม่มีช่องว่างระหว่างคำ".repeat(6), "中文文本没有空格。".repeat(20), "日本語のテキスト".repeat(20)] {
+            let (mut e, mut f) = editor(&format!("Title\n{text}"));
+            let p = &e.doc.paras[1];
+            assert!(p.layout.lines().count() > 1 && p.layout.width() <= 600.0, "{text}");
+            let y = p.y + 4.0;
+            e.select_word(40.0, y);
+            assert!(e.has_selection());
+            e.insert(&mut f, "x");
+            assert!(e.body().contains('x'));
+        }
+    }
+
+    /// Whatever is edited, undone or redone, laying out only what changed has to give the same
+    /// as laying out everything.
+    #[test]
+    fn small_changes_match_a_full_layout() {
+        let (mut e, mut f) = editor("Title\n# Head\n- [ ] a\n- b\n```rust\nlet x = 1;\n```\ntext **bold** and more\n1. one\n\nend");
+        let mut fresh_fonts = Fonts::for_tests();
+        // The same "random" numbers every time.
+        let mut seed = 7u32;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as usize % below
+        };
+        let mut history = vec![e.body()];
+        for n in 0..1500 {
+            if e.undo.len() > 150 {
+                history = vec![e.body()]; // Before the oldest steps are dropped.
+                e.load(&history[0]);
+                e.relayout(&mut f, 600.0);
+            }
+            let mut place = |e: &Editor| {
+                let para = random(e.lines.len());
+                let shown = &e.doc.paras[para].line.text;
+                Pos { para, byte: shown.floor_char_boundary(random(shown.len() + 1)) }
+            };
+            e.head = place(&e);
+            e.anchor = if n % 3 == 0 { place(&e) } else { e.head };
+            e.last_edit = None;
+            let steps = e.undo.len();
+            match random(13) {
+                0 => e.insert(&mut f, "x"),
+                1 => e.insert(&mut f, "é\n- [ ] new\n"),
+                2 => e.insert(&mut f, "\n```\n"),
+                3 => e.insert(&mut f, "`"),
+                4 => {
+                    e.key(&mut f, Key::Backspace, false, false, 0.0);
+                }
+                5 => {
+                    e.key(&mut f, Key::Delete, true, false, 0.0);
+                }
+                6 => {
+                    e.key(&mut f, Key::Enter, false, false, 0.0);
+                }
+                7 => e.toggle_tasks(&mut f),
+                8 => e.indent(&mut f, n % 2 == 0),
+                9 => e.toggle_box(&mut f, e.head.para),
+                10 => {
+                    e.replace_all(&mut f, "e", false, "ee\u{301}");
+                }
+                _ => {
+                    let back = 1 + random(4);
+                    let now = e.body();
+                    let undone = (0..back).take_while(|_| e.undo(&mut f, false)).count();
+                    assert_eq!(e.body(), history[history.len() - 1 - undone], "undo {undone}, round {n}");
+                    (0..undone).for_each(|_| assert!(e.undo(&mut f, true)));
+                    assert_eq!(e.body(), now, "redo, round {n}");
+                }
+            }
+            if e.undo.len() > steps {
+                history.push(e.body());
+            }
+            if e.body().len() > 1500 {
+                e.select_all();
+                e.last_edit = None;
+                e.insert(&mut f, "Title\n- [ ] a\n```\ncode\n```\nend");
+                history.push(e.body());
+            }
+            let mut full = Editor::default();
+            full.load(&e.body());
+            full.relayout(&mut fresh_fonts, 600.0);
+            assert_eq!(e.doc.paras.len(), full.doc.paras.len(), "round {n}");
+            for (a, b) in e.doc.paras.iter().zip(&full.doc.paras) {
+                assert_eq!((&a.line, a.height), (&b.line, b.height), "round {n}");
+                assert!((a.y - b.y).abs() < 0.01, "round {n}: {} is not {}", a.y, b.y);
+            }
+            assert!((e.doc.height - full.doc.height).abs() < 0.01, "round {n}");
+        }
+    }
+
+    #[test]
+    fn typing_is_one_undo_step_that_keeps_one_line() {
+        let (mut e, mut f) = editor("Title\none\ntwo");
+        at(&mut e, 1, 3);
+        for c in ["a", "b", "c"] {
+            e.insert(&mut f, c);
+        }
+        assert_eq!((e.undo.len(), e.undo[0].changes.len()), (1, 1));
+        assert_eq!(e.undo[0].changes[0].old, ["one"]);
+        e.undo(&mut f, false);
+        assert_eq!((e.body().as_str(), e.head), ("Title\none\ntwo", Pos { para: 1, byte: 3 }));
     }
 
     #[test]

@@ -35,7 +35,7 @@ component Mode inherits Rectangle {
     in property <string> label;
     in property <string> value;
     property <bool> on: SettingsPage.mode == root.value;
-    height: 28px;
+    height: Theme.touch ? 40px : 28px;
     border-radius: Theme.p.radius-sm;
     background: root.on ? Theme.p.bg : transparent;
     HorizontalLayout {
@@ -48,12 +48,17 @@ component Mode inherits Rectangle {
 
 export component SettingsDialog inherits Rectangle {
     callback close;
+    /// Taken by a phone's system bars and keyboard.
+    in property <length> above;
+    in property <length> below;
     background: #00000059;
     TouchArea { clicked => { root.close(); } }
 
     Rectangle {
-        width: min(480px, parent.width - 32px);
-        height: min(parent.height - 32px, body.preferred-height + 2px);
+        property <length> space: parent.height - root.above - root.below;
+        y: root.above + (self.space - self.height) / 2;
+        width: min(480px, parent.width - (Theme.touch ? 20px : 32px));
+        height: min(self.space - (Theme.touch ? 20px : 32px), body.preferred-height + 2px);
         border-radius: Theme.p.radius-lg;
         border-width: 1px;
         border-color: Theme.p.border;
@@ -122,14 +127,14 @@ export component SettingsDialog inherits Rectangle {
                 VerticalLayout {
                     padding: 20px; padding-top: 12px; padding-bottom: 16px; spacing: 10px;
                     Heading { text: "YOUR NOTES"; }
-                    Hint { text: SettingsPage.portable ? "Portable mode. Notes are saved next to the app in:" : "Notes are saved in:"; }
-                    Text { text: SettingsPage.data-dir; font-family: Theme.mono; font-size: 12px; color: Theme.p.text; wrap: char-wrap; }
+                    if !Theme.touch: Hint { text: SettingsPage.portable ? "Portable mode. Notes are saved next to the app in:" : "Notes are saved in:"; }
+                    if !Theme.touch: Text { text: SettingsPage.data-dir; font-family: Theme.mono; font-size: 12px; color: Theme.p.text; wrap: char-wrap; }
                     Hint { text: "Export saves every note as a plain .md file in one zip, readable in any text editor. Trashed notes go in a Trash folder."; }
                     if SettingsPage.exported != "": Hint { text: "Exported to " + SettingsPage.exported; }
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
-                        PushButton { text: "Open data folder"; clicked => { SettingsPage.open-folder(); } }
+                        if !Theme.touch: PushButton { text: "Open data folder"; clicked => { SettingsPage.open-folder(); } }
                         PushButton { text: "Export all notes"; clicked => { SettingsPage.export(); } }
                     }
                 }

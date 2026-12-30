@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Global, Model, SharedString, Timer, TimerMode, VecModel, Weak};
 
 use crate::doc::{bold_weight, Decor, Doc, Fonts, Ink, Line, Pos, Rect};
-use crate::editor::{Editor, Key};
+use crate::editor::{Editor, Field, Key};
 use crate::error::AppResult;
 use crate::notes::{self, ListFilter, NoteSummary};
 use crate::pictures::{self, Loaded, Picture};
@@ -20,13 +20,24 @@ use crate::{diagram, export, pdf, preview, settings, system, themes, util};
 use crate::{App, AppState, AppWindow, BoxPiece, ImagePiece, Note, Palette, RectPiece, Row, SettingsPage, TextPiece, Theme};
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+/// A search starts when no letter has come for this long.
+const SEARCH_DELAY: Duration = Duration::from_millis(120);
 /// The note's margins: the same as the editor's in the Tauri app.
 const TOP: f32 = 20.0;
-const LEFT: f32 = 34.0;
-const SIDE: f32 = 68.0;
 const BOTTOM: f32 = 56.0;
 /// Extra lines drawn above and below the visible part, so short scrolls need no update.
 const OVERSCAN: f32 = 500.0;
+
+/// The space to the left of the text, and to the right.
+fn left() -> f32 {
+    if touch() { 22.0 } else { 34.0 }
+}
+
+/// On a phone. Debug builds can pretend to be one: set `FERRITE_TOUCH`.
+fn touch() -> bool {
+    static TOUCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TOUCH.get_or_init(|| system::PHONE || (cfg!(debug_assertions) && std::env::var_os("FERRITE_TOUCH").is_some()))
+}
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
@@ -48,7 +59,7 @@ struct Remembered {
     last_note: Option<String>,
     preview: Vec<String>,
     collapsed: bool,
-    /// The window's place and size in physical pixels, when it isn't maximized.
+    /// Computers only: the window's place and size in physical pixels, when it isn't maximized.
     window: Option<(i32, i32, u32, u32)>,
     maximized: bool,
 }
@@ -66,8 +77,11 @@ pub struct Ui {
     editor: Editor,
     preview_doc: Doc,
     previewing: bool,
+    /// The room for the note's text; 0 until the window has been laid out.
+    width: f32,
     dirty: bool,
     save_timer: Timer,
+    search_timer: Timer,
     trash: bool,
     /// Seconds to add to UTC for local time.
     utc_offset: i64,
@@ -85,6 +99,10 @@ pub struct Ui {
     share_waiting: bool,
     /// The find panel is open.
     finding: bool,
+    /// What the hidden text field holds, for a phone's keyboard.
+    /// What the hidden text field was given last, on a phone, and what it last said.
+    field: Field,
+    heard: Option<(Field, Instant)>,
 }
 
 pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
@@ -112,8 +130,10 @@ pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
         editor: Editor::default(),
         preview_doc: Doc::default(),
         previewing: false,
+        width: 0.0,
         dirty: false,
         save_timer: Timer::default(),
+        search_timer: Timer::default(),
         trash: false,
         utc_offset,
         drawn: (0.0, 0.0),
@@ -126,17 +146,18 @@ pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
         pictures: HashMap::new(),
         share_waiting: false,
         finding: false,
+        field: Field::default(),
+        heard: None,
     };
-    if let Some((x, y, w, h)) = ui.remembered.window {
-        window.window().set_size(slint::PhysicalSize::new(w, h));
-        window.window().set_position(slint::PhysicalPosition::new(x, y));
-    }
-    window.window().set_maximized(ui.remembered.maximized);
+    #[cfg(not(target_os = "android"))]
+    ui.place_window(window);
 
+    Theme::get(window).set_touch(touch());
     let app = App::get(window);
     app.set_rows(ui.rows.clone().into());
     app.set_collapsed(ui.remembered.collapsed);
     let note = Note::get(window);
+    note.set_left(left());
     note.set_pieces(ui.pieces.clone().into());
     note.set_backs(ui.backs.clone().into());
     note.set_selection(ui.selection.clone().into());
@@ -153,6 +174,9 @@ pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
         u.apply_theme();
         u.show_sync(&u.state.sync.status());
         u.refresh();
+        if touch() {
+            return; // A phone starts with the list.
+        }
         let last = u.remembered.last_note.clone();
         let target = u
             .rows
@@ -170,7 +194,7 @@ fn connect(window: &AppWindow) {
     let app = App::get(window);
     app.on_open(|id| with(|u| u.open(&id)));
     app.on_create(|| with(Ui::create));
-    app.on_search(|| with(Ui::refresh));
+    app.on_search(|| with(Ui::search));
     app.on_set_trash(|on| with(|u| u.set_trash(on)));
     app.on_toggle_preview(|| with(Ui::toggle_preview));
     app.on_toggle_pin(|| with(Ui::toggle_pin));
@@ -178,6 +202,11 @@ fn connect(window: &AppWindow) {
     app.on_restore(|| with(Ui::restore));
     app.on_empty_trash(|| with(Ui::empty_trash));
     app.on_back(|| with(|u| { u.leave(); u.show_note(None); u.refresh(); }));
+    app.on_leave_app(|| {
+        with(Ui::paused);
+        #[cfg(target_os = "android")]
+        system::to_background();
+    });
     app.on_sync_now(|| with(|u| u.state.sync.trigger(Trigger::Now)));
     app.on_open_settings(|| with(Ui::open_settings));
     app.on_toggle_sidebar(|| with(Ui::toggle_sidebar));
@@ -194,7 +223,7 @@ fn connect(window: &AppWindow) {
     note.on_scrolled(|| with(Ui::scrolled));
     note.on_over_action(|x, y| {
         let mut over = false;
-        let (x, y) = (x - LEFT, y - TOP);
+        let (x, y) = (x - left(), y - TOP);
         with(|u| over = if u.previewing {
             u.preview_doc.hit_link(x, y).is_some() || u.preview_doc.hit_box(x, y).is_some()
         } else {
@@ -203,6 +232,15 @@ fn connect(window: &AppWindow) {
         over
     });
     note.on_pointer(|x, y, clicks, shift, moving| with(|u| u.pointer(x, y, clicks, shift, moving)));
+    note.on_field_changed(|text, composing, anchor, head| {
+        with(|u| u.field_changed(&text, &composing, anchor, head));
+    });
+    note.on_hold(|x, y| with(|u| u.pointer(x, y, 2, false, false)));
+    note.on_drag_handle(|head, x, y| with(|u| u.drag_handle(head, x, y)));
+    note.on_menu(|action| with(|u| {
+        u.show(|w| Note::get(w).set_menu_open(action == "a"));
+        u.ctrl_key(&action, false);
+    }));
     note.on_typed(|text| with(|u| u.typed(&text)));
     note.on_key(|text, ctrl, shift| {
         let mut handled = false;
@@ -217,6 +255,7 @@ fn connect(window: &AppWindow) {
     note.on_close_find(|| with(Ui::close_find));
 
     let page = SettingsPage::get(window);
+    #[cfg(not(target_os = "android"))]
     page.on_open_folder(|| with(|u| {
         let r = system::open(&u.state.data_dir).map_err(Into::into);
         u.fail(r);
@@ -229,6 +268,13 @@ fn connect(window: &AppWindow) {
     page.on_turn_off_sync(|| with(|u| u.save_sync(true)));
 
     window.on_system_theme_changed(|| with(Ui::apply_theme));
+    #[cfg(not(target_os = "android"))]
+    connect_window(window);
+}
+
+/// What a computer's window does: closing, and losing and getting the focus.
+#[cfg(not(target_os = "android"))]
+fn connect_window(window: &AppWindow) {
     window.on_close_app(|| {
         with(|u| { u.leave(); u.remember_window(); u.remember(); });
         let _ = slint::quit_event_loop();
@@ -294,8 +340,30 @@ impl Ui {
         }
     }
 
+    /// The app is on the screen again.
+    #[cfg(target_os = "android")]
+    pub fn resumed(&mut self) {
+        self.state.sync.trigger(Trigger::Focused);
+    }
+
+    /// The app is about to go away, maybe for good.
+    pub fn paused(&mut self) {
+        self.flush();
+        self.remember();
+    }
+
     // ---- The window ----
 
+    #[cfg(not(target_os = "android"))]
+    fn place_window(&self, window: &AppWindow) {
+        if let Some((x, y, w, h)) = self.remembered.window {
+            window.window().set_size(slint::PhysicalSize::new(w, h));
+            window.window().set_position(slint::PhysicalPosition::new(x, y));
+        }
+        window.window().set_maximized(self.remembered.maximized);
+    }
+
+    #[cfg(not(target_os = "android"))]
     fn remember_window(&mut self) {
         let Some(w) = self.window.upgrade() else { return };
         let w = w.window();
@@ -310,6 +378,7 @@ impl Ui {
     }
 
     /// The monitor the window was on last time may be gone.
+    #[cfg(not(target_os = "android"))]
     fn keep_on_screen(&self) {
         use slint::winit_030::WinitWindowAccessor;
         let Some((x, y, w, _)) = self.remembered.window.filter(|_| !self.remembered.maximized) else { return };
@@ -330,6 +399,7 @@ impl Ui {
         });
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn come_to_front(&self) {
         use slint::winit_030::WinitWindowAccessor;
         self.show(|w| {
@@ -340,8 +410,41 @@ impl Ui {
 
     // ---- Notes ----
 
+    fn search_text(&self) -> SharedString {
+        self.window.upgrade().map(|w| App::get(&w).get_query()).unwrap_or_default()
+    }
+
+    /// The search text changed.
+    fn search(&mut self) {
+        if self.search_text().trim().is_empty() {
+            self.refresh();
+        } else {
+            self.search_timer.start(TimerMode::SingleShot, SEARCH_DELAY, || with(Ui::refresh));
+        }
+    }
+
+    /// Only this note changed: updates its row and moves it to its place in the list.
+    fn refresh_note(&mut self, id: &str) {
+        let index = self.rows.iter().position(|r| r.id == id);
+        let (Some(index), false, "") = (index, self.trash, self.search_text().trim()) else {
+            return self.refresh();
+        };
+        let place = self.state.conn().and_then(|c| notes::list_place(&c, id));
+        let Some((summary, to)) = self.fail(place) else { return };
+        let row = self.row(summary, self.day(util::now_ms()));
+        if to >= self.rows.row_count() {
+            self.refresh(); // The list isn't what we thought.
+        } else if to != index {
+            self.rows.remove(index);
+            self.rows.insert(to, row);
+        } else if self.rows.row_data(index).as_ref() != Some(&row) {
+            self.rows.set_row_data(index, row);
+        }
+    }
+
     fn refresh(&mut self) {
-        let query = self.window.upgrade().map(|w| App::get(&w).get_query()).unwrap_or_default();
+        self.search_timer.stop();
+        let query = self.search_text();
         let list = self.state.conn().and_then(|c| match (self.trash, query.trim()) {
             (true, _) => notes::list(&c, ListFilter::Trash),
             (false, "") => notes::list(&c, ListFilter::Notes),
@@ -400,12 +503,13 @@ impl Ui {
         let Some(note) = &mut self.current else { return };
         note.body = self.editor.body();
         let saved = self.state.conn().and_then(|c| notes::save(&c, &note.id, &note.body));
+        let id = note.id.clone();
         let ok = self.fail(saved).is_some();
         self.dirty = !ok; // Keep the edit so the next save retries it.
         self.show_saved(if ok { "Saved" } else { "Not saved" }, !ok);
         if ok {
             self.state.sync.edited();
-            self.refresh();
+            self.refresh_note(&id);
         }
     }
 
@@ -461,12 +565,11 @@ impl Ui {
             app.set_preview(self.previewing);
             app.set_save_status("Saved".into());
             Note::get(w).set_editable(!self.previewing);
+            Note::get(w).set_menu_open(false);
             Note::get(w).set_scroll(0.0);
         });
-        if let Some(n) = &self.current {
-            self.editor.load(&mut self.fonts, &n.body);
-        }
-        self.layout_preview();
+        self.editor.load(self.current.as_ref().map_or("", |n| &n.body));
+        self.lay_out();
         if self.finding && self.previewing {
             self.close_find();
         }
@@ -474,10 +577,24 @@ impl Ui {
         self.draw();
     }
 
-    fn layout_preview(&mut self) {
-        let width = self.editor.doc.width;
-        let lines = if self.previewing { self.preview_lines(width, f32::INFINITY, &self.style.clone()) } else { Vec::new() };
-        self.preview_doc.set(&mut self.fonts, lines, width);
+    /// Lays out what is on the screen, the editor or the preview, and drops the other one.
+    fn lay_out(&mut self) {
+        if self.width == 0.0 {
+            return; // `resized` comes first.
+        }
+        if self.previewing {
+            self.editor.doc.clear();
+            let lines = self.preview_lines(self.width, f32::INFINITY, &self.style.clone());
+            self.preview_doc.set(&mut self.fonts, lines, self.width);
+        } else {
+            self.preview_doc.clear();
+            self.editor.relayout(&mut self.fonts, self.width);
+        }
+    }
+
+    /// The note is open for editing, and on the screen.
+    fn editing(&self) -> bool {
+        !self.previewing && self.current.is_some() && self.editor.ready()
     }
 
     /// The open note as styled lines, with diagrams in the colours of `style`. Starts loading
@@ -525,8 +642,10 @@ impl Ui {
         // Another note may be open by now, or the diagram has changed.
         if let Some(slot) = self.pictures.get_mut(url) {
             *slot = pixels.map_or(Picture::Failed, |p| Picture::Ready(Loaded::new(p)));
-            self.layout_preview();
-            self.draw();
+            if self.previewing {
+                self.lay_out();
+                self.draw();
+            }
         }
         if self.share_waiting && !self.loading() {
             self.share_pdf();
@@ -558,21 +677,19 @@ impl Ui {
             _ => None,
         });
         let saved = made.and_then(|bytes| {
-            let dir = self.export_dir();
-            let path = export::unused_path(&dir, &export::file_stem(&title), "pdf");
-            std::fs::write(&path, bytes)?;
-            system::open(&path)?;
-            Ok(path)
+            system::share_pdf(&self.export_dir(), &export::file_stem(&title), &bytes)
         });
-        if let Some(path) = self.fail(saved) {
-            let folder = path.parent().and_then(|p| p.file_name()).unwrap_or_default();
-            self.show_saved(&format!("PDF saved in {}", folder.to_string_lossy()), false);
+        if let Some(folder) = self.fail(saved) {
+            self.show_saved(&format!("PDF saved in {folder}"), false);
         }
     }
 
     /// As in the Tauri app: next to the app in portable mode, else the Downloads folder.
     fn export_dir(&self) -> std::path::PathBuf {
         let data = &self.state.data_dir;
+        #[cfg(target_os = "android")]
+        return data.clone(); // Not used: files go to Downloads through Android.
+        #[cfg(not(target_os = "android"))]
         if self.state.portable {
             data.parent().unwrap_or(data).to_path_buf()
         } else {
@@ -590,7 +707,7 @@ impl Ui {
     }
 
     fn open_find(&mut self, replace: bool) {
-        if self.previewing || self.current.is_none() {
+        if !self.editing() {
             return;
         }
         self.finding = true;
@@ -598,6 +715,7 @@ impl Ui {
         self.show(|w| {
             let n = Note::get(w);
             n.set_find_open(true);
+            n.set_menu_open(false);
             if !picked.is_empty() && !picked.contains('\n') {
                 n.set_find_text(picked.into());
             }
@@ -691,7 +809,7 @@ impl Ui {
         Timer::single_shot(Duration::ZERO, move || {
             if let Some(w) = weak.upgrade() {
                 let n = Note::get(&w);
-                n.set_focus_requests(n.get_focus_requests() + 1);
+                n.set_focus_wanted(true);
             }
         });
     }
@@ -714,10 +832,11 @@ impl Ui {
         let r = self.state.conn().and_then(|c| notes::set_pinned(&c, &n.id, !n.pinned));
         n.pinned = !n.pinned;
         let pinned = n.pinned;
+        let id = n.id.clone();
         self.fail(r);
         self.show(|w| App::get(w).set_pinned(pinned));
         self.state.sync.edited();
-        self.refresh();
+        self.refresh_note(&id);
     }
 
     fn delete(&mut self) {
@@ -734,6 +853,9 @@ impl Ui {
         self.state.sync.edited();
         self.show_note(None);
         self.refresh();
+        if touch() {
+            return; // Back to the list.
+        }
         let next = index.min(self.rows.row_count().saturating_sub(1));
         if let Some(r) = self.rows.row_data(next) {
             self.open(&r.id);
@@ -770,15 +892,18 @@ impl Ui {
             self.remembered.preview.push(id);
         } else {
             self.remembered.preview.retain(|p| *p != id);
-            self.focus_note();
+            if !touch() {
+                self.focus_note(); // Not with a keyboard that covers half the note.
+            }
         }
         self.remember();
         self.show(|w| {
             App::get(w).set_preview(self.previewing);
             Note::get(w).set_editable(!self.previewing);
+            Note::get(w).set_menu_open(false);
             Note::get(w).set_scroll(0.0);
         });
-        self.layout_preview();
+        self.lay_out();
         self.draw();
     }
 
@@ -852,7 +977,7 @@ impl Ui {
 
     fn key(&mut self, text: &str, ctrl: bool, shift: bool) -> bool {
         use slint::platform::Key as K;
-        if self.previewing || self.current.is_none() {
+        if !self.editing() {
             return true;
         }
         let is = |k: K| text == key_text(k);
@@ -924,11 +1049,68 @@ impl Ui {
     }
 
     fn typed(&mut self, text: &str) {
-        if text.is_empty() || self.previewing || self.current.is_none() {
+        if text.is_empty() || !self.editing() {
             return;
         }
         self.editor.insert(&mut self.fonts, text);
         self.after_key(true);
+    }
+
+    /// A phone's keyboard changed the hidden field. `composing` is the word being typed,
+    /// which the field keeps apart from its text.
+    fn field_changed(&mut self, text: &str, composing: &str, anchor: i32, head: i32) {
+        let at = |i: i32| text.floor_char_boundary(i.max(0) as usize);
+        let (mut anchor, mut head) = (at(anchor), at(head));
+        let mut whole = text.to_string();
+        if !composing.is_empty() {
+            whole.insert_str(head, composing);
+            if whole == self.field.text {
+                return; // It only marked a word as the one it works on.
+            }
+            Field { text: whole, anchor, head } = self.field.follow(whole);
+        }
+        let new = Field { text: whole, anchor, head };
+        if new == self.field || !self.editing() {
+            return;
+        }
+        // After Enter, for example, the field gets another line, but the keyboard only hears of
+        // that a moment later. Until then it repeats or adds to the line it had.
+        let heard = self.heard.take().filter(|(_, at)| at.elapsed() < Duration::from_millis(500));
+        let late = heard.filter(|(heard, _)| *heard != self.field && heard.distance(&new) < self.field.distance(&new));
+        self.heard = Some((new.clone(), Instant::now()));
+        let changed = match late {
+            Some((heard, _)) if heard == new => return,
+            Some((heard, _)) => self.editor.set_late_field(&mut self.fonts, &heard, &new),
+            None => self.editor.set_field(&mut self.fonts, &new),
+        };
+        self.field = new;
+        self.after_key(changed);
+    }
+
+    /// Gives the hidden field the cursor's line, if it doesn't have that yet.
+    fn fill_field(&mut self) {
+        let wanted = if self.previewing { Field::default() } else { self.editor.field() };
+        if !touch() || wanted == self.field {
+            return;
+        }
+        self.show(|w| {
+            let n = Note::get(w);
+            n.set_field_text(wanted.text.as_str().into());
+            n.set_field_anchor(wanted.anchor as i32);
+            n.set_field_head(wanted.head as i32);
+            n.set_field_requests(n.get_field_requests() + 1);
+        });
+        self.field = wanted;
+    }
+
+    fn drag_handle(&mut self, head: bool, x: f32, y: f32) {
+        let to = self.editor.doc.hit(x - left(), y - TOP);
+        // Never to nothing: the handles would be gone.
+        let other = if head { self.editor.anchor } else { self.editor.head };
+        if to != other {
+            *(if head { &mut self.editor.head } else { &mut self.editor.anchor }) = to;
+            self.draw();
+        }
     }
 
     fn after_key(&mut self, changed: bool) {
@@ -936,6 +1118,7 @@ impl Ui {
             self.edited();
             self.show_found();
         }
+        self.show(|w| Note::get(w).set_menu_open(false));
         // Keep the cursor in view.
         let c = self.editor.doc.caret(self.editor.head);
         let (_, height) = self.pane();
@@ -961,7 +1144,7 @@ impl Ui {
     }
 
     fn pointer(&mut self, x: f32, y: f32, clicks: i32, shift: bool, moving: bool) {
-        let (x, y) = (x - LEFT, y - TOP);
+        let (x, y) = (x - left(), y - TOP);
         if self.previewing {
             if moving || clicks > 1 {
                 return;
@@ -971,6 +1154,9 @@ impl Ui {
                 self.toggle_preview_task(line);
             } else if let Some(url) = self.preview_doc.hit_link(x, y) {
                 if ["https://", "http://", "mailto:"].iter().any(|p| url.to_lowercase().starts_with(p)) {
+                    #[cfg(target_os = "android")]
+                    self.fail(system::open_link(url));
+                    #[cfg(not(target_os = "android"))]
                     self.show(|w| {
                         let n = Note::get(w);
                         n.set_payload(url.into());
@@ -978,6 +1164,9 @@ impl Ui {
                     });
                 }
             }
+            return;
+        }
+        if !self.editing() {
             return;
         }
         if clicks == 2 {
@@ -995,12 +1184,12 @@ impl Ui {
         let Some(id) = self.current.as_ref().filter(|n| !n.deleted).map(|n| n.id.clone()) else { return };
         let r = self.state.conn().and_then(|c| notes::toggle_task(&c, &id, line));
         if let Some(n) = self.fail(r) {
-            self.editor.load(&mut self.fonts, &n.body);
+            self.editor.load(&n.body);
             self.current = Some(n);
             self.state.sync.edited();
-            self.layout_preview();
+            self.lay_out();
             self.draw();
-            self.refresh();
+            self.refresh_note(&id);
         }
     }
 
@@ -1018,12 +1207,16 @@ impl Ui {
     }
 
     fn resized(&mut self) {
-        let width = (self.pane().0 - SIDE).max(60.0);
-        if width != self.editor.doc.width {
-            self.editor.relayout(&mut self.fonts, width);
-            self.layout_preview();
+        let width = (self.pane().0 - 2.0 * left()).max(60.0);
+        if width != self.width {
+            self.width = width;
+            self.lay_out();
         }
-        self.draw();
+        if touch() && !self.previewing {
+            self.after_key(false); // The keyboard came up: keep the cursor above it.
+        } else {
+            self.draw();
+        }
     }
 
     fn scrolled(&mut self) {
@@ -1058,7 +1251,7 @@ impl Ui {
         let (mut buf, mut decor) = (Vec::new(), Vec::new());
         let dpi = self.window.upgrade().map_or(1.0, |w| w.window().scale_factor());
         let rect = |r: Rect, color, radius| RectPiece {
-            x: r.x + LEFT,
+            x: r.x + left(),
             y: r.y + TOP,
             w: r.w,
             h: r.h,
@@ -1070,7 +1263,7 @@ impl Ui {
             doc.pieces(i, &mut buf);
             for t in buf.drain(..) {
                 pieces.push(TextPiece {
-                    x: t.rect.x + LEFT,
+                    x: t.rect.x + left(),
                     y: t.rect.y + TOP,
                     w: t.rect.w,
                     h: t.rect.h,
@@ -1085,12 +1278,12 @@ impl Ui {
                 });
             }
             if let (Some(b), Some((_, checked))) = (doc.box_rect(i), p.line.task) {
-                boxes.push(BoxPiece { x: b.x + LEFT, y: b.y + TOP, checked });
+                boxes.push(BoxPiece { x: b.x + left(), y: b.y + TOP, checked });
             }
             if let Some(p) = &p.line.picture {
                 if let Some(Picture::Ready(image)) = self.pictures.get(&p.url) {
                     let y = doc.paras[i].y + TOP;
-                    let x = doc.paras[i].line.indent + LEFT;
+                    let x = doc.paras[i].line.indent + left();
                     images.push(ImagePiece { x, y, w: p.w, h: p.h, image: image.sized(p.w * dpi, p.h * dpi) });
                 }
             }
@@ -1121,8 +1314,9 @@ impl Ui {
                 .collect()
         };
         let caret = rect(doc.caret(self.editor.head), self.palette.accent, 0.0);
+        let anchor = rect(doc.caret(self.editor.anchor), self.palette.accent, 0.0);
         let height = doc.height + TOP + BOTTOM;
-        let empty = self.editor.doc.end() == Pos::default();
+        let empty = self.editing() && doc.end() == Pos::default();
 
         update(&self.backs, backs);
         update(&self.selection, selection);
@@ -1132,9 +1326,12 @@ impl Ui {
         self.show(|w| {
             let n = Note::get(w);
             n.set_caret(caret);
+            n.set_anchor(anchor);
+            n.set_has_selection(self.editor.has_selection());
             n.set_content_height(height);
             n.set_empty(empty);
         });
+        self.fill_field();
     }
 
     // ---- Settings ----
@@ -1152,11 +1349,9 @@ impl Ui {
             self.fonts.ui = font;
             self.editor.doc.clear();
             self.preview_doc.clear();
-            let width = self.editor.doc.width;
-            self.editor.relayout(&mut self.fonts, width);
         }
         self.style = format!("{name}-{}", if dark { "dark" } else { "light" });
-        self.layout_preview();
+        self.lay_out();
         self.show(|w| {
             let t = Theme::get(w);
             t.set_p(self.palette.clone());
@@ -1225,9 +1420,9 @@ impl Ui {
     fn export(&mut self) {
         self.flush();
         let dir = self.export_dir();
-        let r = self.state.conn().and_then(|c| export::export_zip(&c, &dir));
-        if let Some(path) = self.fail(r) {
-            self.show(|w| SettingsPage::get(w).set_exported(path.to_string_lossy().as_ref().into()));
+        let r = self.state.conn().and_then(|c| system::export(&c, &dir));
+        if let Some(place) = self.fail(r) {
+            self.show(|w| SettingsPage::get(w).set_exported(place.into()));
         }
     }
 

@@ -78,8 +78,13 @@ pub fn load(urls: Vec<String>, done: fn(String, Option<Pixels>)) {
         let client = reqwest::Client::builder()
             .https_only(true)
             .timeout(Duration::from_secs(20))
-            .user_agent("FerriteNotes")
-            .build();
+            .user_agent("FerriteNotes");
+        // As in sync.rs: without this, the first download on Android ends the app.
+        #[cfg(target_os = "android")]
+        let client = client.tls_certs_only(
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+        );
+        let client = client.build();
         let mut fonts = None;
         for url in urls {
             let bytes = match (diagram::parts(&url), &runtime, &client) {
@@ -116,7 +121,7 @@ fn is_svg(bytes: &[u8]) -> bool {
 fn draw_svg(bytes: &[u8], fonts: &mut Option<Arc<fontdb::Database>>) -> Option<Pixels> {
     use resvg::{tiny_skia, usvg};
     let text = std::str::from_utf8(bytes).ok()?;
-    let mut options = usvg::Options { font_family: "Segoe UI".into(), ..Default::default() };
+    let mut options = usvg::Options { font_family: if cfg!(target_os = "android") { "Roboto" } else { "Segoe UI" }.into(), ..Default::default() };
     // A drawing from the web must not be able to show files from this computer.
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     if text.contains("<text") {
@@ -124,6 +129,13 @@ fn draw_svg(bytes: &[u8], fonts: &mut Option<Arc<fontdb::Database>>) -> Option<P
             .get_or_insert_with(|| {
                 let mut all = fontdb::Database::new();
                 all.load_system_fonts();
+                // The library knows where they are everywhere but here.
+                #[cfg(target_os = "android")]
+                {
+                    all.load_fonts_dir("/system/fonts");
+                    all.set_sans_serif_family("Roboto");
+                    all.set_monospace_family("Droid Sans Mono");
+                }
                 Arc::new(all)
             })
             .clone();

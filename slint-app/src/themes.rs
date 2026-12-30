@@ -22,8 +22,8 @@ fn tint(v: u32, alpha: f32) -> Color {
 
 const CLEAR: Color = Color::from_argb_u8(0, 0, 0, 0);
 const SEGOE: &[&str] = &["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "SF Pro Text", "Roboto", "sans-serif"];
-const DIN: &[&str] = &["Bahnschrift", "DIN Alternate", "Roboto Condensed", "Arial Narrow", "sans-serif"];
-pub const MONO: &[&str] = &["Cascadia Mono", "SF Mono", "Menlo", "Consolas", "Roboto Mono", "monospace"];
+const DIN: &[&str] = &["Bahnschrift", "DIN Alternate", "Roboto Condensed", "Arial Narrow", "Roboto", "sans-serif"];
+pub const MONO: &[&str] = &["Cascadia Mono", "SF Mono", "Menlo", "Consolas", "Roboto Mono", "Droid Sans Mono", "monospace"];
 
 /// The look to use for a saved one: another version may have had more of them.
 pub fn known(look: &str) -> &'static str {

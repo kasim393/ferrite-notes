@@ -8,6 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use rusqlite::Connection;
+
+use crate::error::AppResult;
+use crate::export;
+
+pub const PHONE: bool = false;
+
 /// Opens a folder in the file manager, or a file in the app that handles it.
 pub fn open(path: &Path) -> io::Result<()> {
     let program = if cfg!(windows) {
@@ -26,6 +33,19 @@ pub fn open(path: &Path) -> io::Result<()> {
 pub fn downloads() -> Option<PathBuf> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     Some(PathBuf::from(home).join("Downloads")).filter(|d| d.is_dir())
+}
+
+/// Saves the PDF in `folder` and opens it. Returns the folder's name.
+pub fn share_pdf(folder: &Path, stem: &str, bytes: &[u8]) -> AppResult<String> {
+    let path = export::unused_path(folder, stem, "pdf");
+    std::fs::write(&path, bytes)?;
+    open(&path)?;
+    Ok(folder.file_name().unwrap_or_default().to_string_lossy().into())
+}
+
+/// Returns where the zip was saved.
+pub fn export(conn: &Connection, folder: &Path) -> AppResult<String> {
+    Ok(export::export_zip(conn, folder)?.to_string_lossy().into())
 }
 
 /// Held for as long as the app runs; the system lets go of the lock when it ends.

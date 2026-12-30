@@ -40,6 +40,8 @@ export global App {
     callback restore;
     callback empty-trash;
     callback back;
+    /// Android's back gesture, with nothing left in the app to go back to.
+    callback leave-app;
     callback sync-now;
     callback open-settings;
     callback toggle-sidebar;
@@ -139,14 +141,14 @@ component Tab inherits Rectangle {
     in property <string> text;
     in property <bool> on;
     callback clicked;
-    height: 28px;
+    height: Theme.touch ? 40px : 28px;
     border-radius: Theme.p.radius-sm;
     background: root.on ? Theme.p.surface-2 : transparent;
     accessible-role: tab;
     accessible-label: root.text;
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: Theme.touch ? 14px : 8px;
+        padding-right: self.padding-left;
         Text {
             text: root.text;
             font-size: 13.5px;
@@ -162,7 +164,9 @@ component ListRow inherits Rectangle {
     in property <Row> note;
     property <bool> active: App.current == root.note.id;
     property <color> soft: root.active ? Theme.p.selected-muted : Theme.p.muted;
-    height: root.note.tall ? 58px : 38px;
+    /// Room for a finger.
+    property <length> more: Theme.touch ? 4px : 0px;
+    height: (root.note.tall ? 58px : 38px) + 2 * root.more;
     accessible-role: list-item;
     accessible-label: root.note.title;
     Rectangle {
@@ -173,7 +177,7 @@ component ListRow inherits Rectangle {
         border-color: root.active ? Theme.p.selected-border : transparent;
         background: root.active ? Theme.p.selected : touch.has-hover ? Theme.p.surface-2 : transparent;
         HorizontalLayout {
-            y: 8px;
+            y: 8px + root.more;
             height: 20px;
             padding-left: 11px;
             padding-right: 11px;
@@ -194,7 +198,7 @@ component ListRow inherits Rectangle {
             Text { text: root.note.time; font-size: 12px; color: root.soft; vertical-alignment: center; }
         }
         if root.note.tall: HorizontalLayout {
-            y: 31px;
+            y: 31px + root.more;
             height: 18px;
             padding-left: 11px;
             padding-right: 11px;
@@ -246,7 +250,7 @@ component Sidebar inherits Rectangle {
                 edited => { App.search(); }
             }
             Rectangle {
-                width: 34px;
+                width: Theme.touch ? 44px : 34px;
                 border-radius: Theme.p.radius;
                 background: Theme.p.accent;
                 accessible-role: button;
@@ -273,7 +277,7 @@ component Sidebar inherits Rectangle {
             }
             if App.rows.length == 0: Text {
                 x: 18px; y: 16px;
-                text: App.query != "" ? "No matches." : App.trash ? "Trash is empty." : "No notes yet. Press Ctrl+N.";
+                text: App.query != "" ? "No matches." : App.trash ? "Trash is empty." : Theme.touch ? "No notes yet. Tap + to write one." : "No notes yet. Press Ctrl+N.";
                 color: Theme.p.muted;
                 font-size: 15px;
             }
@@ -289,7 +293,7 @@ component Sidebar inherits Rectangle {
         HorizontalLayout {
             padding-left: 12px;
             padding-right: 8px;
-            height: 38px;
+            height: Theme.touch ? 48px : 38px;
             if App.trash && App.rows.length > 0: Link { text: "Empty trash"; clicked => { App.empty-trash(); } }
             if !(App.trash && App.rows.length > 0): Link {
                 text: App.sync-label;
@@ -300,7 +304,7 @@ component Sidebar inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
             VerticalLayout {
                 alignment: center;
-                IconButton { width: 28px; height: 28px; icon-size: 16px; path: Icons.settings; label: "Settings"; clicked => { App.open-settings(); } }
+                IconButton { side: 28px; icon-size: Theme.touch ? 20px : 16px; path: Icons.settings; label: "Settings"; clicked => { App.open-settings(); } }
             }
         }
     }
@@ -314,13 +318,44 @@ export component AppWindow inherits Window {
     preferred-height: 680px;
     min-width: 360px;
     min-height: 400px;
-    no-frame: true;
-    resize-border-width: 5px;
+    no-frame: !Theme.touch;
+    resize-border-width: Theme.touch ? 0px : 5px;
     background: Theme.p.bg;
     default-font-family: Theme.font;
     default-font-size: 15px;
     property <bool> narrow: root.width <= 700px;
     callback close-app;
+    // What a phone's system bars, camera and keyboard cover.
+    property <length> above: self.safe-area-insets.top;
+    property <length> keyboard: self.virtual-keyboard-size.height;
+    property <length> below: max(self.keyboard, self.safe-area-insets.bottom);
+    changed keyboard => { Theme.keyboard = self.keyboard > 0px; }
+    /// The note list is all there is on the screen.
+    property <bool> only-list: root.narrow && !App.has-note;
+    // Without this, the keyboard would stay up when its note goes away.
+    changed only-list => { if Theme.touch && self.only-list { keys.focus(); } }
+
+    function go-back() {
+        if App.settings-open {
+            App.settings-open = false;
+        } else if Note.menu-open {
+            Note.menu-open = false;
+        } else if App.has-note && Note.find-open {
+            Note.close-find();
+        } else if App.has-note && root.narrow {
+            App.back();
+        } else if App.trash {
+            App.set-trash(false);
+        } else {
+            App.leave-app();
+        }
+    }
+    // Nothing has the focus at first, and then the back gesture goes nowhere.
+    property <bool> on-touch: Theme.touch;
+    changed on-touch => { keys.focus(); }
+
+    // Behind the system bars.
+    if Theme.touch: Rectangle { background: root.only-list ? Theme.p.surface : Theme.p.bg; }
     out property <bool> system-dark: SystemPalette.color-scheme == ColorScheme.dark;
     callback system-theme-changed;
     changed system-dark => { root.system-theme-changed(); }
@@ -328,12 +363,20 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         focus-on-click: false;
         capture-key-pressed(e) => {
+            if Theme.touch && e.text == Key.Back {
+                root.go-back();
+                return accept;
+            }
             App.shortcut(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift, note-has-focus || (Note.find-open && Note.find-focused)) ? accept : reject
         }
         property <bool> note-has-focus;
         VerticalLayout {
             x: 0px; // Out of the window's own sizing, which `narrow` depends on.
-            TitleBar {
+            padding-top: root.above;
+            padding-bottom: root.below;
+            padding-left: root.safe-area-insets.left;
+            padding-right: root.safe-area-insets.right;
+            if !Theme.touch: TitleBar {
                 maximized: root.maximized;
                 minimize => { root.minimized = true; }
                 maximize => { root.maximized = !root.maximized; }
@@ -342,17 +385,17 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
                 if (root.narrow ? !App.has-note : !App.collapsed): Sidebar {
-                    width: root.narrow ? root.width : 300px;
+                    width: root.narrow ? root.width - root.safe-area-insets.left - root.safe-area-insets.right : 300px;
                 }
                 if !root.narrow || App.has-note: Rectangle {
                     horizontal-stretch: 1;
                     VerticalLayout {
                         HorizontalLayout {
-                            height: 40px;
-                            padding: 4px;
-                            padding-left: 6px;
-                            padding-right: 6px;
-                            spacing: 2px;
+                            height: Theme.touch ? 48px : 40px;
+                            padding: Theme.touch ? 2px : 4px;
+                            padding-left: Theme.touch ? 4px : 6px;
+                            padding-right: self.padding-left;
+                            spacing: Theme.touch ? 0px : 2px;
                             if !root.narrow: IconButton { path: Icons.sidebar; label: App.collapsed ? "Show sidebar (Ctrl+B)" : "Hide sidebar (Ctrl+B)"; clicked => { App.toggle-sidebar(); } }
                             if root.narrow: IconButton { path: Icons.back; label: "Back to list"; clicked => { App.back(); } }
                             if App.has-note: Text {
@@ -376,7 +419,7 @@ export component AppWindow inherits Window {
                             if App.has-note: view := NoteView {
                                 changed has-focus => { keys.note-has-focus = self.has-focus; }
                             }
-                            if !App.has-note: Text { text: "Select a note or press Ctrl+N"; color: Theme.p.muted; font-size: 15px; }
+                            if !App.has-note: Text { text: Theme.touch ? "Select a note" : "Select a note or press Ctrl+N"; color: Theme.p.muted; font-size: 15px; }
                         }
                     }
                 }
@@ -384,14 +427,28 @@ export component AppWindow inherits Window {
         }
     }
 
-    if App.settings-open: SettingsDialog {
-        width: 100%;
-        height: 100%;
-        close => { App.settings-open = false; }
+    if App.settings-open: FocusScope {
+        // Its fields are outside `keys`.
+        capture-key-pressed(e) => {
+            if e.text == Key.Back || e.text == Key.Escape {
+                App.settings-open = false;
+                keys.focus();
+                return accept;
+            }
+            reject
+        }
+        focus-on-click: false;
+        SettingsDialog {
+            width: 100%;
+            height: 100%;
+            above: root.above;
+            below: root.below;
+            close => { App.settings-open = false; if Theme.touch { keys.focus(); } }
+        }
     }
 
     if App.error != "": Rectangle {
-        y: parent.height - self.height - 16px;
+        y: parent.height - self.height - 16px - root.below;
         width: min(self.preferred-width, parent.width - 32px);
         height: 42px;
         border-radius: Theme.p.radius;

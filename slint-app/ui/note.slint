@@ -20,6 +20,8 @@ export global Note {
     in property <length> content-height;
     in property <bool> editable;
     in property <bool> empty;
+    /// The space beside the text.
+    in property <length> left;
     in-out property <length> scroll;
     in-out property <length> pane-width;
     in-out property <length> pane-height;
@@ -31,15 +33,32 @@ export global Note {
     callback key(text: string, ctrl: bool, shift: bool) -> bool;
     callback typed(text: string);
 
-    // Requests from Rust: raising a counter runs the matching `changed` handler in
+    // Requests from Rust: changing one of these runs the matching `changed` handler in
     // NoteView once Rust is done (a global's callbacks can only be set from Rust).
-    in-out property <int> focus-requests;
+    in-out property <bool> focus-wanted;
     in-out property <int> paste-requests;
     in-out property <int> copy-requests;
     in-out property <int> url-requests;
     in-out property <string> payload;
     /// A link or a checkbox is at this point.
     pure callback over-action(x: length, y: length) -> bool;
+
+    // With a phone's keyboard, the hidden field holds the cursor's line, so the keyboard can
+    // correct and complete words in it. Raising the counter puts these in the field.
+    in property <string> field-text;
+    in property <int> field-anchor;
+    in property <int> field-head;
+    in-out property <int> field-requests;
+    /// What the field holds now; `composing` is the word still being typed, at `head`.
+    callback field-changed(text: string, composing: string, anchor: int, head: int);
+
+    // Selecting with a finger.
+    in property <bool> has-selection;
+    in-out property <bool> menu-open;
+    in property <RectPiece> anchor;
+    callback hold(x: length, y: length);
+    callback drag-handle(head: bool, x: length, y: length);
+    callback menu(action: string);
 
     // Find and replace.
     in-out property <bool> find-open;
@@ -68,8 +87,8 @@ export component FindPanel inherits Rectangle {
 
     VerticalLayout {
         padding: 8px;
-        padding-left: 28px;
-        padding-right: 12px;
+        padding-left: Theme.touch ? 10px : 28px;
+        padding-right: Theme.touch ? 4px : 12px;
         spacing: 6px;
         HorizontalLayout {
             spacing: 6px;
@@ -82,11 +101,11 @@ export component FindPanel inherits Rectangle {
                 edited => { Note.find-typed(); }
                 entered(shift) => { Note.find-next(shift); }
             }
-            SmallButton { text: "Previous"; clicked => { Note.find-next(true); } }
+            SmallButton { text: Theme.touch ? "Prev" : "Previous"; clicked => { Note.find-next(true); } }
             SmallButton { text: "Next"; clicked => { Note.find-next(false); } }
             SmallButton { text: "Aa"; label: "Match case"; on: Note.find-case; clicked => { Note.find-case = !Note.find-case; Note.find-typed(); } }
             Rectangle { horizontal-stretch: 0.01; }
-            IconButton { width: 28px; height: 28px; icon-size: 16px; path: Icons.close; label: "Close (Esc)"; clicked => { Note.close-find(); } }
+            IconButton { side: 28px; icon-size: 16px; path: Icons.close; label: "Close (Esc)"; clicked => { Note.close-find(); } }
         }
         HorizontalLayout {
             spacing: 6px;
@@ -99,7 +118,7 @@ export component FindPanel inherits Rectangle {
                 entered => { Note.replace-one(); }
             }
             SmallButton { text: "Replace"; clicked => { Note.replace-one(); } }
-            SmallButton { text: "Replace all"; clicked => { Note.replace-all(); } }
+            SmallButton { text: Theme.touch ? "All" : "Replace all"; label: "Replace all"; clicked => { Note.replace-all(); } }
             Text { text: Note.find-status; font-size: 13px; color: Theme.p.muted; vertical-alignment: center; }
             Rectangle { horizontal-stretch: 0.01; }
         }
@@ -135,6 +154,59 @@ export component Thumb inherits Rectangle {
     }
 }
 
+// The round end of a selection, to drag with a finger.
+component Handle inherits Rectangle {
+    in property <bool> head;
+    in property <RectPiece> at: root.head ? Note.caret : Note.anchor;
+    out property <bool> held: touch.pressed;
+    x: root.at.x + root.at.w / 2 - root.width / 2;
+    y: root.at.y + root.at.h + Note.scroll - 6px;
+    width: 40px;
+    height: 40px;
+    Rectangle { y: 6px; width: 16px; height: 16px; border-radius: 8px; background: Theme.p.accent; }
+    touch := TouchArea {
+        // The finger is below the text it means.
+        moved => { Note.drag-handle(root.head, root.x + self.mouse-x, root.y + self.mouse-y - Note.scroll - 26px); }
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> action;
+    accessible-role: button;
+    accessible-label: root.text;
+    background: touch.pressed ? Theme.p.border : transparent;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text { text: root.text; font-size: 14px; color: Theme.p.text; vertical-alignment: center; }
+    }
+    touch := TouchArea { clicked => { Note.menu(root.action); } }
+}
+
+// Cut, copy and paste, above the selection.
+component EditMenu inherits Rectangle {
+    in property <length> pane-width;
+    in property <length> pane-height;
+    property <length> top: min(Note.anchor.y, Note.caret.y) + Note.scroll;
+    property <length> bottom: max(Note.anchor.y + Note.anchor.h, Note.caret.y + Note.caret.h) + Note.scroll;
+    x: clamp((Note.anchor.x + Note.caret.x) / 2 - self.width / 2, 8px, root.pane-width - self.width - 8px);
+    y: clamp(self.top - self.height - 8px >= 4px ? self.top - self.height - 8px : self.bottom + 40px, 4px, max(4px, root.pane-height - self.height - 4px));
+    width: items.preferred-width;
+    height: 44px;
+    border-radius: Theme.p.radius;
+    border-width: 1px;
+    border-color: Theme.p.border;
+    background: Theme.p.surface-2;
+    clip: true;
+    items := HorizontalLayout {
+        if Note.has-selection: MenuItem { text: "Cut"; action: "x"; }
+        if Note.has-selection: MenuItem { text: "Copy"; action: "c"; }
+        MenuItem { text: "Paste"; action: "v"; }
+        MenuItem { text: "Select all"; action: "a"; }
+    }
+}
+
 export component NoteView inherits Rectangle {
     background: Theme.p.bg;
     clip: true;
@@ -149,12 +221,54 @@ export component NoteView inherits Rectangle {
         Note.pane-width = self.width;
         Note.pane-height = self.height;
         Note.resized();
+        take-focus(); // On a narrow screen the note only appears after it was asked for.
+    }
+
+    // Below the text, or a tap on the cursor would go to this field instead.
+    // A TouchArea, because Slint leaves out rectangles that show nothing.
+    TouchArea {
+        // Android draws its own cursor handles, which can't know where our text is, unless
+        // the field's cursor is outside this parent. The field itself stays at our cursor:
+        // Slint takes the focus from a field that is outside the page.
+        property <length> aside: Theme.touch ? 9000px : 0px;
+        enabled: false;
+        x: Note.caret.x - self.aside;
+        y: Note.caret.y + Note.scroll;
+        width: 0px;
+        height: 0px;
+
+        // Takes the keyboard (and IME, and the clipboard) but never shows anything:
+        // whatever lands in it is handed to the editor and cleared.
+        hidden := TextInput {
+            x: parent.aside; y: 0px; width: 1px; height: max(1px, Note.caret.h);
+            // Not `opacity: 0`: Slint puts such an element in another one, which is then the parent.
+            color: transparent;
+            selection-foreground-color: transparent;
+            selection-background-color: transparent;
+            text-cursor-width: 0px;
+            single-line: false;
+            enabled: true;
+            accessible-role: text-input;
+            accessible-label: "Note text";
+            key-pressed(e) => {
+                hold-cursor();
+                report();
+                Note.key(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift) ? accept : reject
+            }
+            edited => {
+                if !Theme.touch {
+                    Note.typed(self.text);
+                    self.text = "";
+                }
+            }
+        }
     }
 
     flick := Flickable {
         width: 100%;
         height: 100%;
         mouse-drag-pan-enabled: false;
+        interactive: !touch.held;
         content-width: self.width;
         content-height: max(self.height, Note.content-height);
         content-y <=> Note.scroll;
@@ -204,12 +318,13 @@ export component NoteView inherits Rectangle {
             }
         }
         if Note.empty && Note.editable: Text {
-            x: 34px; y: 20px; height: 29px;
+            x: Note.left; y: 20px;
+            width: parent.width - 2 * Note.left;
+            wrap: word-wrap;
             text: "First line is the title. Type [] for a task.";
             color: Theme.p.muted;
             font-size: 21px;
             font-weight: 600;
-            vertical-alignment: center;
         }
         if Note.editable && hidden.has-focus: Rectangle {
             x: Note.caret.x; y: Note.caret.y; width: Note.caret.w; height: Note.caret.h;
@@ -220,47 +335,103 @@ export component NoteView inherits Rectangle {
             property <int> clicks: 1;
             property <duration> last;
             property <bool> shift;
+            /// A finger has stayed down: moving it now selects.
+            property <bool> held;
             mouse-cursor: Note.over-action(self.mouse-x, self.mouse-y) ? MouseCursor.pointer
                 : Note.editable ? MouseCursor.text : MouseCursor.default;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                if Theme.touch {
+                    // A finger that stays down still trembles a little.
+                    hold.running = e.kind == PointerEventKind.down ? Note.editable
+                        : e.kind == PointerEventKind.move && hold.running
+                            && abs(self.mouse-x - self.pressed-x) < 10px && abs(self.mouse-y - self.pressed-y) < 10px;
+                    if e.kind == PointerEventKind.down {
+                        self.held = false;
+                    } else if self.held && e.kind != PointerEventKind.move {
+                        Note.menu-open = true;
+                    }
+                } else if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                     hidden.focus();
-                    blink.on = true;
+                    hold-cursor();
                     self.clicks = 1;
                     self.shift = e.modifiers.shift;
                     Note.pointer(self.mouse-x, self.mouse-y, 1, e.modifiers.shift, false);
                 }
             }
             moved => {
-                if self.pressed && self.clicks == 1 {
+                if Theme.touch {
+                    if self.held && (abs(self.mouse-x - self.pressed-x) > 10px || abs(self.mouse-y - self.pressed-y) > 10px) {
+                        Note.pointer(self.mouse-x, self.mouse-y, 1, true, true);
+                    }
+                } else if self.pressed && self.clicks == 1 {
                     Note.pointer(self.mouse-x, self.mouse-y, 1, true, true);
                 }
             }
+            clicked => {
+                if Theme.touch && !self.held {
+                    Note.menu-open = false;
+                    // Ticking a box is no reason for the keyboard to come up.
+                    if Note.editable && !Note.over-action(self.mouse-x, self.mouse-y) {
+                        show-keyboard();
+                    }
+                    Note.pointer(self.mouse-x, self.mouse-y, 1, false, false);
+                }
+            }
             double-clicked => {
+                if Theme.touch { return; }
                 self.clicks = 2;
                 Note.pointer(self.mouse-x, self.mouse-y, 2, false, false);
             }
         }
 
-        // Takes the keyboard (and IME, and the clipboard) but never shows anything:
-        // whatever lands in it is handed to the editor and cleared.
-        hidden := TextInput {
-            x: Note.caret.x; y: Note.caret.y; width: 1px; height: max(1px, Note.caret.h);
-            opacity: 0;
-            single-line: false;
-            enabled: true;
-            accessible-role: text-input;
-            accessible-label: "Note text";
-            key-pressed(e) => {
-                blink.on = true;
-                Note.key(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift) ? accept : reject
-            }
-            edited => {
-                Note.typed(self.text);
-                self.text = "";
-            }
+    }
+
+    hold := Timer {
+        interval: 450ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            touch.held = true;
+            Note.hold(touch.mouse-x, touch.mouse-y);
         }
     }
+
+    // `changed` waits until the keyboard's whole edit is in the field.
+    property <string> field-text: hidden.text;
+    property <string> field-composing: hidden.preedit-text;
+    property <int> field-head: hidden.cursor-position-byte-offset;
+    property <int> field-anchor: hidden.anchor-position-byte-offset;
+    changed field-text => { report(); }
+    changed field-composing => { report(); }
+    changed field-head => { report(); }
+    changed field-anchor => { report(); }
+    function report() {
+        if Theme.touch {
+            Note.field-changed(hidden.text, hidden.preedit-text, hidden.anchor-position-byte-offset, hidden.cursor-position-byte-offset);
+        }
+    }
+    function fill-field() {
+        if hidden.preedit-text != "" {
+            // Only this makes the keyboard let go of the word it was working on.
+            hidden.clear-focus();
+            hidden.focus();
+        }
+        hidden.text = Note.field-text;
+        hidden.set-selection-offsets(Note.field-anchor, Note.field-head);
+    }
+    property <int> field-requests: Note.field-requests;
+    changed field-requests => { fill-field(); }
+    function show-keyboard() {
+        if hidden.has-focus && !Theme.keyboard {
+            // It was put away; only new focus brings it back.
+            hidden.clear-focus();
+        }
+        hidden.focus();
+    }
+
+    if Theme.touch && Note.editable && Note.has-selection: Handle { head: false; }
+    if Theme.touch && Note.editable && Note.has-selection: Handle { head: true; }
+    if Theme.touch && Note.editable && Note.menu-open: EditMenu { pane-width: root.width; pane-height: root.height; }
 
     // Copies through the hidden field, so no clipboard library is needed.
     function copy-out(text: string) {
@@ -268,12 +439,19 @@ export component NoteView inherits Rectangle {
         hidden.select-all();
         hidden.copy();
         hidden.text = "";
+        if Theme.touch { fill-field(); }
     }
-    property <int> focus-requests: Note.focus-requests;
+    property <bool> focus-wanted: Note.focus-wanted;
     property <int> paste-requests: Note.paste-requests;
     property <int> copy-requests: Note.copy-requests;
     property <int> url-requests: Note.url-requests;
-    changed focus-requests => { hidden.focus(); }
+    changed focus-wanted => { take-focus(); }
+    function take-focus() {
+        if Note.focus-wanted {
+            Note.focus-wanted = false;
+            show-keyboard();
+        }
+    }
     changed paste-requests => { hidden.paste(); }
     changed copy-requests => { copy-out(Note.payload); }
     changed url-requests => { Platform.open-url(Note.payload); }
@@ -283,6 +461,14 @@ export component NoteView inherits Rectangle {
         interval: 500ms;
         running: Note.editable && hidden.has-focus;
         triggered => { self.on = !self.on; }
+    }
+    // The cursor doesn't blink while it is moving, whatever moved it: a phone's keyboard
+    // sends no keys.
+    property <RectPiece> caret: Note.caret;
+    changed caret => { hold-cursor(); }
+    function hold-cursor() {
+        blink.on = true;
+        if blink.running { blink.restart(); }
     }
 
     if flick.content-height > flick.height + 1px: Thumb {

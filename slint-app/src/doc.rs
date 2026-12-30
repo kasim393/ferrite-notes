@@ -320,10 +320,15 @@ impl Doc {
             .take_while(|(l, p)| **l == p.line)
             .count();
         let new_end = lines.len() - same_end;
-        let changed: Vec<Para> = lines
+        let changed = lines.drain(same_start..new_end).collect();
+        self.splice(fonts, same_start..self.paras.len() - same_end, changed);
+    }
+
+    /// Puts `new` in the place of these lines. Only `new` is laid out; the lines below move.
+    pub fn splice(&mut self, fonts: &mut Fonts, old: Range<usize>, new: Vec<Line>) {
+        let width = self.width;
+        let new: Vec<Para> = new
             .into_iter()
-            .take(new_end)
-            .skip(same_start)
             .map(|line| {
                 let layout = fonts.layout(&line, width);
                 let cells: Vec<_> =
@@ -353,12 +358,15 @@ impl Doc {
                 Para { line, layout, cells, marker, y: 0.0, height }
             })
             .collect();
-        let old_end = self.paras.len() - same_end;
-        self.paras.splice(same_start..old_end, changed);
-
-        let mut y = 0.0;
-        for p in &mut self.paras {
+        let (start, new_end) = (old.start, old.start + new.len());
+        let below = |p: &Para| p.y + p.height + p.line.gap_after;
+        let mut y = start.checked_sub(1).map_or(0.0, |i| below(&self.paras[i]));
+        self.paras.splice(old, new);
+        for (i, p) in self.paras.iter_mut().enumerate().skip(start) {
             y += p.line.gap_before;
+            if i >= new_end && p.y == y {
+                return; // From here on, nothing moved.
+            }
             p.y = y;
             y += p.height + p.line.gap_after;
         }
@@ -408,7 +416,13 @@ impl Doc {
     pub fn word_at(&self, x: f32, y: f32) -> (Pos, Pos) {
         let at = self.hit(x, y);
         let Some(p) = self.paras.get(at.para) else { return (at, at) };
-        let r = Selection::word_from_point(&p.layout, x - p.line.indent, y - p.y).text_range();
+        let mut r = Selection::word_from_point(&p.layout, x - p.line.indent, y - p.y).text_range();
+        // The gap after a word, or the empty space after the line: the word before it.
+        let before = &p.line.text[..r.start.min(p.line.text.len())];
+        if p.line.text.get(r.clone()).is_none_or(|s| s.trim().is_empty()) && !before.ends_with(char::is_whitespace) {
+            let start = before.char_indices().rev().take_while(|(_, c)| !c.is_whitespace()).last();
+            r = start.map_or(r.start, |(i, _)| i)..before.len();
+        }
         (Pos { byte: r.start, ..at }, Pos { byte: r.end.min(p.line.text.len()), ..at })
     }
 

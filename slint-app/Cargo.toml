@@ -6,11 +6,9 @@ edition = "2021"
 publish = false
 
 # The notes database, search, sync, export and backups are the Tauri app's own files
-# (src/main.rs includes them from ../src-tauri/src), so these versions match its Cargo.toml.
+# (src/lib.rs includes them from ../src-tauri/src), so these versions match its Cargo.toml.
 [dependencies]
-slint = { version = "1.19", default-features = false, features = [
-  "std", "compat-1-2", "backend-winit", "renderer-software", "unstable-fontique-012", "unstable-winit-030",
-] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "unstable-fontique-012"] }
 # The same text layout library (and version) Slint draws with, so our line breaks match its glyphs.
 parley = "0.12"
 serde = { version = "1", features = ["derive"] }
@@ -31,8 +29,26 @@ resvg = { version = "0.49", default-features = false, features = ["text", "syste
 mermaid-svg = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["backend-winit", "renderer-software", "unstable-winit-030"] }
+
+# Slint draws with Skia on Android; there is no choice of renderer there.
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1.19", default-features = false, features = ["backend-android-activity-06"] }
+# Only for `keep_gliding`. It is internal to Slint, so the version has to match exactly.
+i-slint-core = "=1.19.1"
+jni = "0.22"
+libc = "0.2"
+webpki-root-certs = "1"
+
 [build-dependencies]
 slint-build = "1.19"
+
+# Slint's text library has 3 MB of word lists for Thai, Lao, Khmer, Burmese, Chinese and
+# Japanese. This is the same library with them left out: only the features in its Cargo.toml
+# differ. A new version of Slint needs a new copy, or Cargo warns that this one isn't used.
+[patch.crates-io]
+parley_engine = { path = "vendor/parley_engine" }
 
 # Same as the Tauri app, for a fair size comparison.
 [profile.release]
@@ -41,6 +57,14 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# For trying things on a phone: rebuilds in seconds instead of minutes.
+[profile.quick]
+inherits = "release"
+codegen-units = 16
+lto = false
+incremental = true
+strip = "debuginfo"
 
 # Drawing runs on the CPU, so the crates that touch pixels and glyphs are built for speed:
 # about a quarter less CPU while scrolling, for 0.8 MB.
@@ -54,3 +78,44 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.zeno]
 opt-level = 3
+
+# PDFs, diagrams and the network are used now and then: as small as possible. Not the crates that
+# decode and draw pictures, which would take two to three times as long.
+[profile.release.package.mermaid-svg]
+opt-level = "z"
+[profile.release.package.krilla]
+opt-level = "z"
+[profile.release.package.subsetter]
+opt-level = "z"
+[profile.release.package.write-fonts]
+opt-level = "z"
+[profile.release.package.pdf-writer]
+opt-level = "z"
+[profile.release.package.usvg]
+opt-level = "z"
+[profile.release.package.fontdb]
+opt-level = "z"
+[profile.release.package.roxmltree]
+opt-level = "z"
+[profile.release.package.simplecss]
+opt-level = "z"
+[profile.release.package.svgtypes]
+opt-level = "z"
+[profile.release.package.reqwest]
+opt-level = "z"
+[profile.release.package.hyper]
+opt-level = "z"
+[profile.release.package.hyper-util]
+opt-level = "z"
+[profile.release.package.http]
+opt-level = "z"
+[profile.release.package.tokio]
+opt-level = "z"
+[profile.release.package.url]
+opt-level = "z"
+[profile.release.package.idna]
+opt-level = "z"
+[profile.release.package.rustls-webpki]
+opt-level = "z"
+[profile.release.package.zip]
+opt-level = "z"
