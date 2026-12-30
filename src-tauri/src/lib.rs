@@ -12,7 +12,11 @@ mod sync;
 mod util;
 
 use std::path::PathBuf;
+#[cfg(desktop)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
+#[cfg(desktop)]
+use std::time::Duration;
 
 use rusqlite::Connection;
 use tauri::{AppHandle, Manager, State, WindowEvent};
@@ -26,6 +30,13 @@ const TRASH_MAX_AGE_MS: i64 = 30 * util::DAY_MS;
 
 /// When `run()` began, for the startup-time marker.
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The UI has rendered and shown the window.
+#[cfg(desktop)]
+static UI_READY: AtomicBool = AtomicBool::new(false);
+/// The window was shown by `show_if_stalled`, with a system title bar.
+#[cfg(desktop)]
+static SHOWN_BY_FALLBACK: AtomicBool = AtomicBool::new(false);
 
 pub struct AppState {
     db: Mutex<Connection>,
@@ -267,7 +278,18 @@ async fn export_notes(app: AppHandle, state: State<'_, AppState>) -> AppResult<O
 /// Prints a marker that measurement scripts read from stderr / logcat:
 /// `ferrite-startup: shown_unix_ms=<ms> since_run_ms=<ms>`.
 #[tauri::command]
-async fn startup_done() -> AppResult<()> {
+async fn startup_done(app: AppHandle) -> AppResult<()> {
+    #[cfg(desktop)]
+    {
+        UI_READY.store(true, Ordering::SeqCst);
+        if SHOWN_BY_FALLBACK.load(Ordering::SeqCst) {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+            }
+        }
+    }
+    #[cfg(mobile)]
+    let _ = app;
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let since_run = STARTED.get().map_or(0, |t| t.elapsed().as_millis());
@@ -286,6 +308,48 @@ async fn sync_now(app: AppHandle) -> AppResult<SyncStatus> {
     Ok(sync::sync_once(&app).await)
 }
 
+/// The page shows the window after its first render. If it hasn't within a few
+/// seconds, show the window anyway, so the app never runs without one. The system
+/// title bar is there to move and close it, since the page draws the usual one.
+#[cfg(desktop)]
+fn show_if_stalled(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        let Some(window) = app.get_webview_window("main") else { return };
+        if UI_READY.load(Ordering::SeqCst) || window.is_visible().unwrap_or(false) {
+            return;
+        }
+        eprintln!("The page hasn't shown the window; showing it now");
+        SHOWN_BY_FALLBACK.store(true, Ordering::SeqCst);
+        let _ = window.set_decorations(true);
+        let _ = window.show();
+        // The page may have finished in the meantime.
+        if UI_READY.load(Ordering::SeqCst) {
+            let _ = window.set_decorations(false);
+        }
+    });
+}
+
+/// The app was started again: bring the running copy to the front.
+#[cfg(desktop)]
+fn on_second_launch(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        // Still starting: the page or `show_if_stalled` is about to show it.
+        if UI_READY.load(Ordering::SeqCst)
+            || SHOWN_BY_FALLBACK.load(Ordering::SeqCst)
+            || window.is_visible().unwrap_or(false)
+        {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    } else if STARTED.get().is_some_and(|t| t.elapsed() > Duration::from_secs(10)) {
+        // Stuck creating the webview. Nothing is loaded yet, so nothing can be
+        // lost; quit so that the next launch isn't blocked by this one.
+        std::process::exit(1);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     STARTED.get_or_init(std::time::Instant::now);
@@ -294,29 +358,33 @@ pub fn run() {
     // TLS for sync uses rustls with the small `ring` crypto backend.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    // Keep the webview's own data beside the app too, so portable mode
-    // writes nothing to the host machine.
-    #[cfg(windows)]
-    if let Some(dir) = &portable {
-        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview"));
-    }
-
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
 
-    // Installed mode only: a portable copy has its own data folder, so it may run
-    // beside the installed app (handy as a second "device" for testing sync).
+    #[cfg(desktop)]
+    {
+        // One running copy per data folder. The single-instance plugin tells apps apart
+        // by identifier, so each portable folder gets its own: it may run beside the
+        // installed app or another folder (handy as a second "device" for testing sync).
+        if let Some(dir) = &portable {
+            let config = context.config_mut();
+            config.identifier = format!("{}.{}", config.identifier, paths::folder_id(dir));
+            // Created in `setup` instead, with its webview data in the portable folder.
+            for window in &mut config.app.windows {
+                window.create = false;
+            }
+        }
+        // Must be the first plugin registered.
+        builder = builder
+            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| on_second_launch(app)));
+    }
+
+    // Installed mode only: this one writes to the user's app folder.
     #[cfg(desktop)]
     if portable.is_none() {
         use tauri_plugin_window_state::StateFlags;
-        // Must be the first plugin registered.
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }));
         builder = builder.plugin(
             tauri_plugin_window_state::Builder::new()
                 // The UI shows the window itself after first render. The frame is
@@ -335,7 +403,19 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
+            // Keep the webview's own data beside the app too, so portable mode
+            // writes nothing to the host machine.
+            #[cfg(desktop)]
+            if let Some(dir) = &portable {
+                for window in &app.config().app.windows {
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), window)?
+                        .data_directory(dir.join("webview"))
+                        .build()?;
+                }
+            }
+            #[cfg(desktop)]
+            show_if_stalled(app.handle().clone());
             let (sync, triggers) = Sync::new();
             app.manage(init_state(app.handle(), sync)?);
             tauri::async_runtime::spawn(sync::run_loop(app.handle().clone(), triggers));
@@ -375,6 +455,6 @@ pub fn run() {
             export_notes,
             startup_done,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Ferrite Notes");
 }

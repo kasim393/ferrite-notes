@@ -72,7 +72,7 @@ Run these from the repo root unless noted.
 |---|---|
 | Run the app (dev) | `npm run tauri dev` |
 | Frontend type-check / build | `npm run check` / `npm run build` |
-| Rust tests (23) | `cd src-tauri && cargo test --lib` |
+| Rust tests (24) | `cd src-tauri && cargo test --lib` |
 | Search benchmark (5,000 notes) | `cd src-tauri && cargo test --release --lib perf -- --ignored --nocapture` |
 | Rust lint | `cd src-tauri && cargo clippy --all-targets` |
 | Portable zip | `npm run package:portable` → `release/` |
@@ -125,8 +125,16 @@ Run the Rust commands from `src-tauri/`, so `.cargo/config.toml` (the SQLite fla
 **Portable mode**
 - An empty `portable` (or `portable.txt`) file next to the exe makes the app store
   everything in `./data`, including the WebView2 data. In portable mode the
-  single-instance and window-state plugins are skipped. That is also how to test two
-  "devices" on one PC.
+  window-state plugin is skipped.
+- **One running copy per data folder** (2026-12-30). Starting the same copy again brings
+  its window to the front. The single-instance plugin goes by identifier, so `run()` gives
+  each portable folder its own (`paths::folder_id`), and creates the portable window in
+  `setup` with an explicit data folder. Copies in different folders still run side by
+  side, which is how to test two "devices" on one PC.
+- **The window can't stay hidden.** The page shows it after its first render; if it
+  hasn't 3 s after the webview is created, `show_if_stalled` shows it with the system
+  title bar (the page draws the usual one). To test: set
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--blink-settings=scriptEnabled=false`.
 
 **Editor and UI**
 - **Editor:** a minimal CodeMirror setup. Task bullets `- ` are hidden behind the checkbox

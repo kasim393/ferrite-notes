@@ -81,6 +81,7 @@ The first run compiles Tauri, which takes a few minutes. Later runs are fast.
 - [ ] Run `npm run package:portable`. It writes `release/Ferrite-Notes-0.1.0-portable-windows-x64.zip`.
 - [ ] Unzip it somewhere new and run `ferrite-notes.exe`. A separate, empty app opens, and a `data\` folder appears next to it.
 - [ ] Rename the `portable` marker to `portable.txt`. The app still opens in portable mode.
+- [ ] Start the same portable copy again (also while it is minimized). No second window opens; the first one comes to the front. A copy in another folder still opens beside it.
 - [ ] Settings → "Your notes" shows "Portable mode" and the `data` folder path. "Open data folder" opens Explorer there.
 - [ ] Settings → "Export all notes" writes `ferrite-notes-YYYY-MM-DD.zip` and opens Explorer with it selected. In the installed app it goes to Downloads; in portable mode it goes next to the exe.
 - [ ] Open the zip: one `.md` file per note, named after its title. Trashed notes are in `Trash\`. Each file opens in Notepad.
