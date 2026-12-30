@@ -22,7 +22,10 @@ mod util;
 
 mod doc;
 mod editor;
+mod pdf;
+mod pictures;
 mod preview;
+mod system;
 mod themes;
 mod ui;
 
@@ -107,6 +110,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let (data_dir, portable) = data_dir()?;
+    // Starting the app again only brings the running copy's window to the front.
+    let _only_copy = match system::only_copy(&data_dir, || {
+        let _ = slint::invoke_from_event_loop(|| ui::with(|u| u.come_to_front()));
+    }) {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            eprintln!("Can't check for another running copy: {e}");
+            None
+        }
+    };
     let settings = settings::load(&data_dir.join("settings.json"));
     let sync_on = settings.sync_config().is_some();
     let db_path = data_dir.join("notes.db");

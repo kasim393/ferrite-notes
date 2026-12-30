@@ -76,7 +76,7 @@ impl Editor {
     fn clamp(&self, p: Pos) -> Pos {
         let para = p.para.min(self.doc.paras.len().saturating_sub(1));
         let Some(line) = self.doc.paras.get(para).map(|p| &p.line) else { return Pos::default() };
-        Pos { para, byte: p.byte.min(line.text.len()) }
+        Pos { para, byte: line.text.floor_char_boundary(p.byte) }
     }
 
     /// Shown position → byte in the source line.
@@ -324,6 +324,90 @@ impl Editor {
         self.relayout(fonts, self.doc.width);
         self.anchor = self.at_from_end(self.anchor.para, sa);
         self.head = self.at_from_end(self.head.para, sh);
+    }
+
+    // ---- Find and replace ----
+
+    /// Every match as (line, start, end) in the source, leaving out hidden task markers.
+    fn matches(&self, query: &str, case: bool) -> Vec<(usize, usize, usize)> {
+        let fold = |c: char| if case { c } else { c.to_lowercase().next().unwrap_or(c) };
+        let query: Vec<char> = query.chars().map(fold).collect();
+        let mut out = Vec::new();
+        if query.is_empty() {
+            return out;
+        }
+        for (i, line) in self.lines.iter().enumerate() {
+            let shown = self.doc.paras.get(i).map(|p| &p.line);
+            let hidden = shown.and_then(|l| l.task.map(|(at, _)| at..at + l.hidden)).unwrap_or(0..0);
+            let mut from = 0;
+            while from < line.len() {
+                let mut rest = line[from..].chars();
+                if query.iter().all(|q| rest.next().is_some_and(|c| fold(c) == *q)) {
+                    let end = line.len() - rest.as_str().len();
+                    if hidden.end <= from || end <= hidden.start {
+                        out.push((i, from, end));
+                        from = end;
+                        continue;
+                    }
+                }
+                from += line[from..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        out
+    }
+
+    /// The matches as positions on screen.
+    pub fn found(&self, query: &str, case: bool) -> Vec<(Pos, Pos)> {
+        let m = self.matches(query, case);
+        m.into_iter().map(|(i, a, b)| (self.shown(i, a), self.shown(i, b))).collect()
+    }
+
+    /// Selects the next (or previous) match, going round at the end. `stay` keeps a match
+    /// that is already selected, for while the query is being typed.
+    pub fn find(&mut self, query: &str, case: bool, back: bool, stay: bool) {
+        let all = self.found(query, case);
+        let (a, b) = self.range();
+        let next = if back {
+            all.iter().rev().find(|m| m.1 <= a).or(all.last())
+        } else {
+            let from = if stay { a } else { b };
+            all.iter().find(|m| m.0 >= from).or(all.first())
+        };
+        if let Some(&(a, b)) = next {
+            (self.anchor, self.head) = (a, b);
+            self.goal_x = None;
+            self.last_edit = None;
+        } else if stay {
+            self.anchor = self.head;
+        }
+    }
+
+    /// Replaces the selected match and moves to the next one; without a selected match it
+    /// only moves. Returns whether the text changed.
+    pub fn replace_match(&mut self, fonts: &mut Fonts, query: &str, case: bool, with: &str) -> bool {
+        let hit = self.has_selection() && self.found(query, case).contains(&self.range());
+        if hit {
+            self.remember(Kind::Other);
+            let (a, b) = self.source_range();
+            self.replace(fonts, a, b, with);
+        }
+        self.find(query, case, false, false);
+        hit
+    }
+
+    /// Returns how many were replaced. One undo step.
+    pub fn replace_all(&mut self, fonts: &mut Fonts, query: &str, case: bool, with: &str) -> usize {
+        let all = self.matches(query, case);
+        if !all.is_empty() {
+            self.remember(Kind::Other);
+            for &(i, a, b) in all.iter().rev() {
+                self.lines[i].replace_range(a..b, with);
+            }
+            self.relayout(fonts, self.doc.width);
+            self.head = self.clamp(self.head);
+            self.anchor = self.head;
+        }
+        all.len()
     }
 
     // ---- Cursor ----
@@ -627,6 +711,29 @@ mod tests {
         assert_eq!(e.head.para, 1);
         e.key(&mut f, Key::Up, false, false, 0.0);
         assert_eq!(e.head.para, 0);
+    }
+
+    #[test]
+    fn find_goes_round_and_replaces() {
+        let (mut e, mut f) = editor("Milk\n- [x] milk, É x\nMILK");
+        assert_eq!(e.found("milk", false).len(), 3);
+        assert_eq!(e.found("milk", true).len(), 1);
+        assert_eq!(e.found("é", false).len(), 1);
+        assert_eq!(e.found("x", false).len(), 1); // not the one in `[x]`
+        e.find("milk", false, false, false);
+        assert_eq!(e.selected_text(), "Milk");
+        e.find("milk", false, false, false);
+        assert_eq!(e.selected_text(), "milk");
+        e.find("milk", false, true, false);
+        assert_eq!(e.selected_text(), "Milk");
+        e.find("milk", false, true, false);
+        assert_eq!(e.selected_text(), "MILK");
+        assert!(e.replace_match(&mut f, "milk", false, "tea"));
+        assert_eq!((e.lines[2].as_str(), e.selected_text().as_str()), ("tea", "Milk"));
+        assert_eq!(e.replace_all(&mut f, "milk", false, "oat milk"), 2);
+        assert_eq!(e.body(), "oat milk\n- [x] oat milk, É x\ntea");
+        e.undo(&mut f, false);
+        assert_eq!(e.body(), "Milk\n- [x] milk, É x\ntea");
     }
 
     #[test]

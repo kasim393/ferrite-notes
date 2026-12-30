@@ -32,6 +32,8 @@ export global Icons {
     out property <string> minimize: "M5 12h14";
     out property <string> maximize: "M5 5h14v14H5z";
     out property <string> unmaximize: "M8 8h11v11H8z M5 16V5h11";
+    out property <string> search: "m21 21-4.34-4.34 M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0";
+    out property <string> printer: "M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2 M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6 M7 14h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z";
     out property <string> sidebar: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M9 3v18";
 }
 
@@ -108,6 +110,28 @@ export component PushButton inherits Rectangle {
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
+// The find panel's buttons.
+export component SmallButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label: root.text;
+    in property <bool> on;
+    callback clicked;
+    height: 28px;
+    border-radius: Theme.p.radius-sm;
+    border-width: 1px;
+    border-color: root.on || touch.has-hover ? Theme.p.accent : Theme.p.border;
+    background: Theme.p.surface-2;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text { text: root.text; color: root.on ? Theme.p.accent : Theme.p.text; font-size: 13px; vertical-alignment: center; }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
@@ -115,10 +139,14 @@ export component Field inherits Rectangle {
     in property <bool> enabled: true;
     in property <color> fill: Theme.p.bg;
     out property <bool> has-focus: input.has-focus;
+    /// Shorter, for the find panel.
+    in property <bool> small;
     callback edited(string);
+    /// Enter was pressed.
+    callback entered(shift: bool);
     public function focus-all() { input.focus(); input.select-all(); }
-    height: 36px;
-    border-radius: Theme.p.radius;
+    height: root.small ? 28px : 36px;
+    border-radius: root.small ? Theme.p.radius-sm : Theme.p.radius;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Theme.p.accent : Theme.p.border;
     background: root.fill;
@@ -129,7 +157,7 @@ export component Field inherits Rectangle {
         height: 100%;
         text: root.placeholder;
         color: Theme.p.muted;
-        font-size: 15px;
+        font-size: root.small ? 13px : 15px;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -138,7 +166,7 @@ export component Field inherits Rectangle {
         width: parent.width - 22px;
         height: 100%;
         enabled: root.enabled;
-        font-size: 15px;
+        font-size: root.small ? 13px : 15px;
         color: Theme.p.text;
         selection-background-color: Theme.p.selection;
         selection-foreground-color: Theme.p.text;
@@ -146,5 +174,12 @@ export component Field inherits Rectangle {
         input-type: root.secret ? InputType.password : InputType.text;
         accessible-label: root.placeholder;
         edited => { root.edited(self.text); }
+        key-pressed(e) => {
+            if e.text == Key.Return {
+                root.entered(e.modifiers.shift);
+                return accept;
+            }
+            reject
+        }
     }
 }

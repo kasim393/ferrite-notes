@@ -2,6 +2,7 @@
 //! `store.svelte.ts`. Everything here runs on the UI thread.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,13 +10,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Global, Model, SharedString, Timer, TimerMode, VecModel, Weak};
 
-use crate::doc::{bold_weight, Block, Doc, Fonts, Ink, Pos, Rect};
+use crate::doc::{bold_weight, Decor, Doc, Fonts, Ink, Line, Pos, Rect};
 use crate::editor::{Editor, Key};
 use crate::error::AppResult;
 use crate::notes::{self, ListFilter, NoteSummary};
+use crate::pictures::{self, Picture};
 use crate::sync::{self, SyncState, SyncStatus, Trigger};
-use crate::{export, preview, settings, themes, util};
-use crate::{App, AppState, AppWindow, BoxPiece, Note, Palette, RectPiece, Row, SettingsPage, TextPiece, Theme};
+use crate::{export, pdf, preview, settings, system, themes, util};
+use crate::{App, AppState, AppWindow, BoxPiece, ImagePiece, Note, Palette, RectPiece, Row, SettingsPage, TextPiece, Theme};
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
 /// The note's margins: the same as the editor's in the Tauri app.
@@ -46,6 +48,9 @@ struct Remembered {
     last_note: Option<String>,
     preview: Vec<String>,
     collapsed: bool,
+    /// The window's place and size in physical pixels, when it isn't maximized.
+    window: Option<(i32, i32, u32, u32)>,
+    maximized: bool,
 }
 
 pub struct Ui {
@@ -70,6 +75,13 @@ pub struct Ui {
     backs: Rc<VecModel<RectPiece>>,
     selection: Rc<VecModel<RectPiece>>,
     boxes: Rc<VecModel<BoxPiece>>,
+    images: Rc<VecModel<ImagePiece>>,
+    /// Web images of the open note.
+    pictures: HashMap<String, Picture>,
+    /// "Share as PDF" was pressed while they were still loading.
+    share_waiting: bool,
+    /// The find panel is open.
+    finding: bool,
 }
 
 pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
@@ -105,7 +117,16 @@ pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
         backs: Rc::default(),
         selection: Rc::default(),
         boxes: Rc::default(),
+        images: Rc::default(),
+        pictures: HashMap::new(),
+        share_waiting: false,
+        finding: false,
     };
+    if let Some((x, y, w, h)) = ui.remembered.window {
+        window.window().set_size(slint::PhysicalSize::new(w, h));
+        window.window().set_position(slint::PhysicalPosition::new(x, y));
+    }
+    window.window().set_maximized(ui.remembered.maximized);
 
     let app = App::get(window);
     app.set_rows(ui.rows.clone().into());
@@ -115,6 +136,7 @@ pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
     note.set_backs(ui.backs.clone().into());
     note.set_selection(ui.selection.clone().into());
     note.set_boxes(ui.boxes.clone().into());
+    note.set_images(ui.images.clone().into());
     let page = SettingsPage::get(window);
     page.set_looks(Rc::new(VecModel::from(themes::tiles())).into());
     page.set_portable(state.portable);
@@ -154,6 +176,8 @@ fn connect(window: &AppWindow) {
     app.on_sync_now(|| with(|u| u.state.sync.trigger(Trigger::Now)));
     app.on_open_settings(|| with(Ui::open_settings));
     app.on_toggle_sidebar(|| with(Ui::toggle_sidebar));
+    app.on_find(|| with(|u| u.open_find(false)));
+    app.on_share(|| with(Ui::share_pdf));
     app.on_shortcut(|text, ctrl, shift, in_note| {
         let mut handled = false;
         with(|u| handled = u.shortcut(&text, ctrl, shift, in_note));
@@ -176,7 +200,17 @@ fn connect(window: &AppWindow) {
         handled
     });
 
+    note.on_find_typed(|| with(|u| u.find(false, true)));
+    note.on_find_next(|back| with(|u| u.find(back, false)));
+    note.on_replace_one(|| with(Ui::replace_one));
+    note.on_replace_all(|| with(Ui::replace_all));
+    note.on_close_find(|| with(Ui::close_find));
+
     let page = SettingsPage::get(window);
+    page.on_open_folder(|| with(|u| {
+        let r = system::open(&u.state.data_dir).map_err(Into::into);
+        u.fail(r);
+    }));
     page.on_set_look(|v| with(|u| u.change_settings(|s| s.look = v.to_string())));
     page.on_set_mode(|v| with(|u| u.change_settings(|s| s.theme = v.to_string())));
     page.on_export(|| with(Ui::export));
@@ -186,17 +220,22 @@ fn connect(window: &AppWindow) {
 
     window.on_system_theme_changed(|| with(Ui::apply_theme));
     window.on_close_app(|| {
-        with(|u| { u.leave(); u.remember(); });
+        with(|u| { u.leave(); u.remember_window(); u.remember(); });
         let _ = slint::quit_event_loop();
     });
     window.window().on_close_requested(|| {
-        with(|u| { u.leave(); u.remember(); });
+        with(|u| { u.leave(); u.remember_window(); u.remember(); });
         slint::CloseRequestResponse::HideWindow
     });
     use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
     window.window().on_winit_window_event(|_, event| {
         if let WindowEvent::Focused(focused) = event {
-            with(|u| if *focused { u.state.sync.trigger(Trigger::Focused) } else { u.flush() });
+            with(|u| if *focused {
+                u.keep_on_screen();
+                u.state.sync.trigger(Trigger::Focused);
+            } else {
+                u.flush();
+            });
         }
         EventResult::Propagate
     });
@@ -243,6 +282,50 @@ impl Ui {
         if let Ok(json) = serde_json::to_vec(&self.remembered) {
             let _ = std::fs::write(path, json); // Only a convenience.
         }
+    }
+
+    // ---- The window ----
+
+    fn remember_window(&mut self) {
+        let Some(w) = self.window.upgrade() else { return };
+        let w = w.window();
+        if w.is_minimized() {
+            return; // Its place is far off the screen then.
+        }
+        self.remembered.maximized = w.is_maximized();
+        if !self.remembered.maximized {
+            let (at, size) = (w.position(), w.size());
+            self.remembered.window = Some((at.x, at.y, size.width, size.height));
+        }
+    }
+
+    /// The monitor the window was on last time may be gone.
+    fn keep_on_screen(&self) {
+        use slint::winit_030::WinitWindowAccessor;
+        let Some((x, y, w, _)) = self.remembered.window.filter(|_| !self.remembered.maximized) else { return };
+        self.show(|window| {
+            window.window().with_winit_window(|window| {
+                // Enough of the title bar has to be reachable to drag it.
+                let reachable = window.available_monitors().any(|m| {
+                    let (p, s) = (m.position(), m.size());
+                    let (right, bottom) = (p.x + s.width as i32, p.y + s.height as i32);
+                    x + w as i32 > p.x + 100 && x < right - 100 && y >= p.y - 10 && y < bottom - 40
+                });
+                if let (false, Some(m)) = (reachable, window.primary_monitor()) {
+                    let p = m.position();
+                    let at = slint::winit_030::winit::dpi::PhysicalPosition::new(p.x + 80, p.y + 80);
+                    window.set_outer_position(at);
+                }
+            });
+        });
+    }
+
+    pub fn come_to_front(&self) {
+        use slint::winit_030::WinitWindowAccessor;
+        self.show(|w| {
+            w.window().set_minimized(false);
+            w.window().with_winit_window(|w| w.focus_window());
+        });
     }
 
     // ---- Notes ----
@@ -356,6 +439,8 @@ impl Ui {
         self.previewing =
             note.as_ref().is_some_and(|n| n.deleted || self.remembered.preview.contains(&n.id));
         self.current = note;
+        self.pictures.clear();
+        self.share_waiting = false;
         self.show(|w| {
             let app = App::get(w);
             let n = self.current.as_ref();
@@ -372,16 +457,190 @@ impl Ui {
             self.editor.load(&mut self.fonts, &n.body);
         }
         self.layout_preview();
+        if self.finding && self.previewing {
+            self.close_find();
+        }
+        self.show_found();
         self.draw();
     }
 
     fn layout_preview(&mut self) {
-        let lines = match &self.current {
-            Some(n) if self.previewing => preview::lines(&n.body),
-            _ => Vec::new(),
-        };
         let width = self.editor.doc.width;
+        let lines = if self.previewing { self.preview_lines(width, f32::INFINITY) } else { Vec::new() };
         self.preview_doc.set(&mut self.fonts, lines, width);
+    }
+
+    /// The open note as styled lines. Starts loading images that aren't here yet.
+    fn preview_lines(&mut self, width: f32, height: f32) -> Vec<Line> {
+        let Some(n) = &self.current else { return Vec::new() };
+        let mut wanted = Vec::new();
+        let lines = preview::lines(&n.body, &mut |url| match self.pictures.get(url) {
+            Some(Picture::Ready(image)) => {
+                let size = image.size();
+                let (w, h) = (size.width.max(1) as f32, size.height.max(1) as f32);
+                let scale = (width / w).min(height / h).min(1.0);
+                Some((w * scale, h * scale))
+            }
+            Some(_) => None,
+            None => {
+                if url.starts_with("https://") && !wanted.iter().any(|w| w == url) {
+                    wanted.push(url.to_string());
+                }
+                None
+            }
+        });
+        if !wanted.is_empty() {
+            self.pictures.extend(wanted.iter().map(|u| (u.clone(), Picture::Loading)));
+            pictures::load(wanted, |url, pixels| with(|u| u.picture_done(&url, pixels)));
+        }
+        lines
+    }
+
+    fn picture_done(&mut self, url: &str, pixels: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>) {
+        // Another note may be open by now.
+        let Some(slot) = self.pictures.get_mut(url) else { return };
+        *slot = pixels.map_or(Picture::Failed, |p| Picture::Ready(slint::Image::from_rgba8(p)));
+        self.layout_preview();
+        self.draw();
+        if self.share_waiting && !self.loading() {
+            self.share_pdf();
+        }
+    }
+
+    fn loading(&self) -> bool {
+        self.pictures.values().any(|p| matches!(p, Picture::Loading))
+    }
+
+    // ---- Share as PDF ----
+
+    fn share_pdf(&mut self) {
+        self.flush();
+        let Some(n) = &self.current else { return };
+        let (title, _) = notes::title_and_snippet(&n.body);
+        let lines = self.preview_lines(pdf::WIDTH, pdf::HEIGHT);
+        self.share_waiting = self.loading();
+        if self.share_waiting {
+            self.show_saved("Loading pictures…", false); // `picture_done` carries on.
+            return;
+        }
+        let pictures = &self.pictures;
+        let made = pdf::make(&mut self.fonts, &title, lines, |url| match pictures.get(url) {
+            Some(Picture::Ready(image)) => {
+                let p = image.to_rgba8()?;
+                Some((p.as_bytes().to_vec(), p.width(), p.height()))
+            }
+            _ => None,
+        });
+        let saved = made.and_then(|bytes| {
+            let dir = self.export_dir();
+            let path = export::unused_path(&dir, &export::file_stem(&title), "pdf");
+            std::fs::write(&path, bytes)?;
+            system::open(&path)?;
+            Ok(path)
+        });
+        if let Some(path) = self.fail(saved) {
+            let folder = path.parent().and_then(|p| p.file_name()).unwrap_or_default();
+            self.show_saved(&format!("PDF saved in {}", folder.to_string_lossy()), false);
+        }
+    }
+
+    /// As in the Tauri app: next to the app in portable mode, else the Downloads folder.
+    fn export_dir(&self) -> std::path::PathBuf {
+        let data = &self.state.data_dir;
+        if self.state.portable {
+            data.parent().unwrap_or(data).to_path_buf()
+        } else {
+            system::downloads().unwrap_or_else(|| data.clone())
+        }
+    }
+
+    // ---- Find and replace ----
+
+    fn query(&self) -> (String, bool) {
+        self.window.upgrade().map_or_else(Default::default, |w| {
+            let n = Note::get(&w);
+            (n.get_find_text().into(), n.get_find_case())
+        })
+    }
+
+    fn open_find(&mut self, replace: bool) {
+        if self.previewing || self.current.is_none() {
+            return;
+        }
+        self.finding = true;
+        let picked = self.editor.selected_text();
+        self.show(|w| {
+            let n = Note::get(w);
+            n.set_find_open(true);
+            if !picked.is_empty() && !picked.contains('\n') {
+                n.set_find_text(picked.into());
+            }
+        });
+        self.show_found();
+        self.draw();
+        // Next turn of the event loop: the panel may only just be appearing.
+        let weak = self.window.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(w) = weak.upgrade() {
+                let n = Note::get(&w);
+                if replace {
+                    n.set_replace_requests(n.get_replace_requests() + 1);
+                } else {
+                    n.set_find_requests(n.get_find_requests() + 1);
+                }
+            }
+        });
+    }
+
+    fn close_find(&mut self) {
+        self.finding = false;
+        self.show(|w| Note::get(w).set_find_open(false));
+        self.draw();
+        self.focus_note();
+    }
+
+    fn find(&mut self, back: bool, typing: bool) {
+        let (query, case) = self.query();
+        self.editor.find(&query, case, back, typing);
+        self.show_found();
+        self.after_key(false);
+    }
+
+    fn replace_one(&mut self) {
+        let (query, case) = self.query();
+        let with = self.replacement();
+        let changed = self.editor.replace_match(&mut self.fonts, &query, case, &with);
+        self.after_key(changed);
+        self.show_found();
+    }
+
+    fn replace_all(&mut self) {
+        let (query, case) = self.query();
+        let with = self.replacement();
+        let count = self.editor.replace_all(&mut self.fonts, &query, case, &with);
+        self.after_key(count > 0);
+        self.show(|w| Note::get(w).set_find_status(slint::format!("{count} replaced")));
+    }
+
+    fn replacement(&self) -> String {
+        self.window.upgrade().map(|w| Note::get(&w).get_replace_text().into()).unwrap_or_default()
+    }
+
+    /// "2 of 5" beside the find field.
+    fn show_found(&self) {
+        if !self.finding {
+            return;
+        }
+        let (query, case) = self.query();
+        let all = self.editor.found(&query, case);
+        let picked = (self.editor.anchor.min(self.editor.head), self.editor.anchor.max(self.editor.head));
+        let status = match all.iter().position(|m| *m == picked) {
+            Some(i) => slint::format!("{} of {}", i + 1, all.len()),
+            None if query.is_empty() => SharedString::new(),
+            None if all.is_empty() => "No matches".into(),
+            None => slint::format!("{} found", all.len()),
+        };
+        self.show(|w| Note::get(w).set_find_status(status));
     }
 
     fn create(&mut self) {
@@ -480,6 +739,8 @@ impl Ui {
         let Some(id) = self.current.as_ref().filter(|n| !n.deleted).map(|n| n.id.clone()) else { return };
         self.previewing = !self.previewing;
         if self.previewing {
+            self.finding = false;
+            self.show(|w| Note::get(w).set_find_open(false));
             self.remembered.preview.push(id);
         } else {
             self.remembered.preview.retain(|p| *p != id);
@@ -519,6 +780,8 @@ impl Ui {
         match (text.to_lowercase().as_str(), ctrl, shift) {
             ("n", true, false) => self.create(),
             ("b", true, false) => self.toggle_sidebar(),
+            ("f", true, false) if in_note && !self.previewing => self.open_find(false),
+            ("h", true, false) if self.current.is_some() && !self.previewing => self.open_find(true),
             ("f", true, false) => {
                 if self.remembered.collapsed {
                     self.toggle_sidebar();
@@ -536,6 +799,10 @@ impl Ui {
             ("p", true, false) => self.toggle_preview(),
             (t, true, _) if !in_note && t == key_text(slint::platform::Key::Backspace) => self.delete(),
             (t, false, _) if t == key_text(slint::platform::Key::Escape) => {
+                if self.finding && in_note {
+                    self.close_find();
+                    return true;
+                }
                 let mut used = false;
                 self.show(|w| {
                     let app = App::get(w);
@@ -641,6 +908,7 @@ impl Ui {
     fn after_key(&mut self, changed: bool) {
         if changed {
             self.edited();
+            self.show_found();
         }
         // Keep the cursor in view.
         let c = self.editor.doc.caret(self.editor.head);
@@ -756,8 +1024,8 @@ impl Ui {
         self.drawn = range;
         let visible = doc.visible(range.0, range.1);
 
-        let (mut pieces, mut backs, mut boxes) = (Vec::new(), Vec::new(), Vec::new());
-        let mut buf = Vec::new();
+        let (mut pieces, mut backs, mut boxes, mut images) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut buf, mut decor) = (Vec::new(), Vec::new());
         let rect = |r: Rect, color, radius| RectPiece {
             x: r.x + LEFT,
             y: r.y + TOP,
@@ -782,6 +1050,7 @@ impl Ui {
                     italic: t.style.italic,
                     mono: t.style.mono,
                     strike: t.style.strike,
+                    underline: t.style.underline,
                 });
             }
             if !p.line.marker.is_empty() {
@@ -800,20 +1069,27 @@ impl Ui {
             if let (Some(b), Some((_, checked))) = (doc.box_rect(i), p.line.task) {
                 boxes.push(BoxPiece { x: b.x + LEFT, y: b.y + TOP, checked });
             }
-            let full = |x: f32, pad: f32, h: f32| Rect { x, y: p.y - pad, w: doc.width - x, h: h + 2.0 * pad };
-            match p.line.block {
-                Block::None => {}
-                Block::Code => {
-                    let r = full(p.line.indent - 14.0, 12.0, p.height);
-                    backs.push(rect(r, self.palette.surface_2, self.palette.radius));
+            if let Some(p) = &p.line.picture {
+                if let Some(Picture::Ready(image)) = self.pictures.get(&p.url) {
+                    let y = doc.paras[i].y + TOP;
+                    let x = doc.paras[i].line.indent + LEFT;
+                    images.push(ImagePiece { x, y, w: p.w, h: p.h, image: image.clone() });
                 }
-                Block::Quote => {
-                    let r = Rect { x: p.line.indent - 17.0, y: p.y, w: 3.0, h: p.height };
-                    backs.push(rect(r, self.palette.border, 0.0));
-                }
-                Block::Rule => {
-                    let r = Rect { x: 0.0, y: p.y + p.height / 2.0, w: doc.width, h: 1.0 };
-                    backs.push(rect(r, self.palette.border, 0.0));
+            }
+            doc.decor(i, &mut decor);
+            for (r, kind) in decor.drain(..) {
+                backs.push(match kind {
+                    Decor::Code => rect(r, self.palette.surface_2, 4.0),
+                    Decor::CodeBlock => rect(r, self.palette.surface_2, self.palette.radius),
+                    Decor::Line => rect(r, self.palette.border, 0.0),
+                });
+            }
+        }
+        if self.finding && !self.previewing {
+            let (query, case) = self.query();
+            for (a, b) in self.editor.found(&query, case) {
+                for r in doc.selection(a, b, visible.clone()) {
+                    backs.push(rect(r, self.palette.accent.with_alpha(0.22), 2.0));
                 }
             }
         }
@@ -833,6 +1109,7 @@ impl Ui {
         update(&self.selection, selection);
         update(&self.pieces, pieces);
         update(&self.boxes, boxes);
+        update(&self.images, images);
         self.show(|w| {
             let n = Note::get(w);
             n.set_caret(caret);
@@ -927,12 +1204,7 @@ impl Ui {
 
     fn export(&mut self) {
         self.flush();
-        // Next to the app in portable mode, else into the data folder.
-        let dir = if self.state.portable {
-            self.state.data_dir.parent().unwrap_or(&self.state.data_dir).to_path_buf()
-        } else {
-            self.state.data_dir.clone()
-        };
+        let dir = self.export_dir();
         let r = self.state.conn().and_then(|c| export::export_zip(&c, &dir));
         if let Some(path) = self.fail(r) {
             self.show(|w| SettingsPage::get(w).set_exported(path.to_string_lossy().as_ref().into()));

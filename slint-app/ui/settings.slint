@@ -16,6 +16,7 @@ export global SettingsPage {
     callback set-look(value: string);
     callback set-mode(value: string);
     callback export;
+    callback open-folder;
     callback save-sync;
     callback turn-off-sync;
     callback sync-now;
@@ -129,6 +130,8 @@ export component SettingsDialog inherits Rectangle {
                     if SettingsPage.exported != "": Hint { text: "Exported to " + SettingsPage.exported; }
                     HorizontalLayout {
                         alignment: end;
+                        spacing: 8px;
+                        PushButton { text: "Open data folder"; clicked => { SettingsPage.open-folder(); } }
                         PushButton { text: "Export all notes"; clicked => { SettingsPage.export(); } }
                     }
                 }

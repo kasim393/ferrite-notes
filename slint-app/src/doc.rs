@@ -16,7 +16,16 @@ use parley::{
 
 /// Checkbox size and the gap after it, as in the Tauri app's CSS.
 pub const BOX: f32 = 16.0;
-const BOX_GAP: f32 = 6.0;
+/// In the editor the text starts a little further away than in the preview.
+const BOX_GAP: f32 = 10.0;
+const PREVIEW_BOX_GAP: f32 = 6.0;
+/// Space around inline code in the preview, on its tinted background.
+const CODE_PAD: f32 = 5.0;
+/// Space inside a table cell, left and right, and above and below.
+pub const CELL_X: f32 = 10.0;
+pub const CELL_Y: f32 = 4.0;
+/// Inline code in the preview is a little smaller than the text around it.
+const SMALL: f32 = 0.92;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Ink {
@@ -34,6 +43,9 @@ pub struct Style {
     pub italic: bool,
     pub mono: bool,
     pub strike: bool,
+    /// Preview: inline code, smaller and on a tinted background.
+    pub code: bool,
+    pub underline: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -64,6 +76,29 @@ pub struct Line {
     pub marker: String,
     /// Preview: a tinted background (code block) or a bar on the left (quote).
     pub block: Block,
+    /// Preview: this line is a table row (`text` is empty then).
+    pub cells: Vec<Cell>,
+    /// Which table the row belongs to, counted from 1.
+    pub table: usize,
+    /// Preview: this line is a picture.
+    pub picture: Option<Picture>,
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Cell {
+    pub line: Line,
+    /// The column's place in the table, set by `Doc::fit_tables`.
+    pub x: f32,
+    pub w: f32,
+    /// 0 = left, 0.5 = centre, 1 = right.
+    pub align: f32,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Picture {
+    pub url: String,
+    pub w: f32,
+    pub h: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -79,6 +114,8 @@ pub enum Block {
 pub struct Para {
     pub line: Line,
     pub layout: Layout<Style>,
+    /// One per table cell.
+    pub cells: Vec<Layout<Style>>,
     pub y: f32,
     pub height: f32,
 }
@@ -120,7 +157,7 @@ impl Fonts {
             .unwrap_or_default()
     }
 
-    fn layout(&mut self, line: &Line, width: f32) -> Layout<Style> {
+    pub fn layout(&mut self, line: &Line, width: f32) -> Layout<Style> {
         // An empty line still needs a cursor and a height.
         let text = &line.text;
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
@@ -147,15 +184,29 @@ impl Fonts {
             if s.style.mono {
                 b.push(StyleProperty::FontFamily(FontFamily::named(&self.mono)), r());
             }
+            if s.style.code {
+                b.push(StyleProperty::FontSize(line.size * SMALL), r());
+            }
         }
         if let Some((at, _)) = line.task {
             b.push_inline_box(InlineBox {
                 id: 0,
                 kind: InlineBoxKind::InFlow,
                 index: at,
-                width: BOX + BOX_GAP,
+                width: BOX + if line.hidden > 0 { BOX_GAP } else { PREVIEW_BOX_GAP },
                 height: BOX,
                 baseline: Some(BOX - 3.0),
+                vertical_align: VerticalAlign::default(),
+            });
+        }
+        for at in line.spans.iter().filter(|s| s.style.code).flat_map(|s| [s.range.start, s.range.end]) {
+            b.push_inline_box(InlineBox {
+                id: 1,
+                kind: InlineBoxKind::InFlow,
+                index: at,
+                width: CODE_PAD,
+                height: 1.0,
+                baseline: Some(1.0),
                 vertical_align: VerticalAlign::default(),
             });
         }
@@ -202,8 +253,42 @@ pub struct Doc {
 }
 
 impl Doc {
+    /// Gives every table's columns a place: as wide as their text, and when that doesn't
+    /// fit, the widest columns give way first.
+    fn fit_tables(fonts: &mut Fonts, lines: &mut [Line], width: f32) {
+        for rows in lines.chunk_by_mut(|a, b| a.table == b.table) {
+            let count = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            let mut columns = vec![0.0f32; count];
+            for (i, c) in rows.iter().flat_map(|r| r.cells.iter().enumerate()) {
+                columns[i] = columns[i].max(fonts.layout(&c.line, 1e5).width().ceil() + 1.0);
+            }
+            let room = (width - rows[0].indent - 2.0 * CELL_X * count as f32).max(40.0 * count as f32);
+            if columns.iter().sum::<f32>() > room {
+                let mut cap = room / count as f32;
+                for _ in 0..count {
+                    let narrow: f32 = columns.iter().filter(|c| **c <= cap).sum();
+                    let wide = columns.iter().filter(|c| **c > cap).count().max(1);
+                    cap = (room - narrow) / wide as f32;
+                }
+                columns.iter_mut().for_each(|c| *c = c.min(cap));
+            }
+            for r in rows {
+                let mut x = r.indent;
+                r.cells.resize_with(count, Cell::default);
+                for (c, w) in r.cells.iter_mut().zip(&columns) {
+                    (c.x, c.w) = (x, w + 2.0 * CELL_X);
+                    x += c.w;
+                }
+            }
+        }
+    }
+
     /// Replaces the content, keeping the layout of lines that didn't change.
-    pub fn set(&mut self, fonts: &mut Fonts, lines: Vec<Line>, width: f32) {
+    pub fn set(&mut self, fonts: &mut Fonts, mut lines: Vec<Line>, width: f32) {
+        Self::fit_tables(fonts, &mut lines, width);
         if width != self.width {
             self.paras.clear();
             self.width = width;
@@ -225,8 +310,16 @@ impl Doc {
             .skip(same_start)
             .map(|line| {
                 let layout = fonts.layout(&line, width);
-                let height = layout.height().max(line.line_height);
-                Para { line, layout, y: 0.0, height }
+                let cells: Vec<_> =
+                    line.cells.iter().map(|c| fonts.layout(&c.line, c.w - 2.0 * CELL_X)).collect();
+                let height = match &line.picture {
+                    Some(p) => p.h,
+                    None => cells
+                        .iter()
+                        .map(|c| c.height() + 2.0 * CELL_Y)
+                        .fold(layout.height().max(line.line_height), f32::max),
+                };
+                Para { line, layout, cells, y: 0.0, height }
             })
             .collect();
         let old_end = self.paras.len() - same_end;
@@ -273,9 +366,12 @@ impl Doc {
     }
 
     pub fn hit_link(&self, x: f32, y: f32) -> Option<&str> {
-        let pos = self.hit(x, y);
-        let p = self.paras.get(pos.para)?;
-        p.line.spans.iter().find(|s| s.link.is_some() && s.range.contains(&pos.byte))?.link.as_deref()
+        let p = self.paras.get(self.para_at(y))?;
+        let (line, layout, left, top) = p.parts().find(|(_, layout, left, top)| {
+            (*left..*left + layout.width()).contains(&x) && (*top..*top + layout.height()).contains(&y)
+        })?;
+        let byte = Cursor::from_point(layout, x - left, y - top).index();
+        line.spans.iter().find(|s| s.link.is_some() && s.range.contains(&byte))?.link.as_deref()
     }
 
     pub fn word_at(&self, x: f32, y: f32) -> (Pos, Pos) {
@@ -397,7 +493,7 @@ impl Doc {
         p.line.task?;
         let line = p.layout.lines().next()?;
         let b = line.items().find_map(|i| match i {
-            parley::PositionedLayoutItem::InlineBox(b) => Some(b),
+            parley::PositionedLayoutItem::InlineBox(b) if b.id == 0 => Some(b),
             _ => None,
         })?;
         Some(Rect { x: b.x + p.line.indent, y: b.y + p.y, w: BOX, h: BOX })
@@ -405,50 +501,138 @@ impl Doc {
 
     /// The text of line `i`, cut into pieces of one style on one row.
     pub fn pieces(&self, i: usize, out: &mut Vec<Piece>) {
+        for (line, layout, left, top) in self.paras[i].parts() {
+            each_run(layout, |run| {
+                let text = line.text[run.range.clone()].trim_end_matches(['\n', '\r']);
+                if !text.trim().is_empty() {
+                    out.push(Piece {
+                        rect: Rect { x: run.x + left, y: run.top + top, w: run.w, h: run.height },
+                        text: text.replace('\t', "    "),
+                        style: run.style,
+                        size: if run.style.code { line.size * SMALL } else { line.size },
+                    });
+                }
+            });
+        }
+    }
+
+    /// Everything about line `i` that isn't text: backgrounds, bars, rules, table lines.
+    pub fn decor(&self, i: usize, out: &mut Vec<(Rect, Decor)>) {
         let p = &self.paras[i];
-        for line in p.layout.lines() {
-            let m = line.metrics();
-            let y = p.y + m.block_min_coord;
-            for run in line.runs() {
-                let mut open: Option<(Range<usize>, Style, f32, f32)> = None;
-                let mut x = None;
-                for c in run.visual_clusters() {
-                    let start = *x.get_or_insert_with(|| c.visual_offset().unwrap_or(0.0));
-                    let style = c.style().brush;
-                    let range = c.text_range();
-                    match &mut open {
-                        Some((r, s, _, w)) if *s == style => {
-                            r.start = r.start.min(range.start);
-                            r.end = r.end.max(range.end);
-                            *w += c.advance();
-                        }
-                        _ => {
-                            if let Some(done) = open.replace((range, style, start, c.advance())) {
-                                p.push(done, y, m.line_height, out);
-                            }
-                        }
-                    }
-                    x = Some(start + c.advance());
-                }
-                if let Some(done) = open {
-                    p.push(done, y, m.line_height, out);
-                }
+        for (line, layout, left, top) in p.parts() {
+            if !line.spans.iter().any(|s| s.style.code) {
+                continue;
             }
+            each_run(layout, |run| {
+                if run.style.code {
+                    let h = line.size * 1.3;
+                    let y = run.top + top + (run.height - h) / 2.0;
+                    out.push((Rect { x: run.x + left - CODE_PAD, y, w: run.w + 2.0 * CODE_PAD, h }, Decor::Code));
+                }
+            });
+        }
+        let line = &p.line;
+        match line.block {
+            Block::None => {}
+            Block::Code => {
+                let (x, pad) = (line.indent - 14.0, 12.0);
+                let r = Rect { x, y: p.y - pad, w: self.width - x, h: p.height + 2.0 * pad };
+                out.push((r, Decor::CodeBlock));
+            }
+            Block::Quote => {
+                out.push((Rect { x: line.indent - 17.0, y: p.y, w: 3.0, h: p.height }, Decor::Line));
+            }
+            Block::Rule => {
+                let y = p.y + p.height / 2.0;
+                out.push((Rect { x: 0.0, y, w: self.width, h: 1.0 }, Decor::Line));
+            }
+        }
+        if let (Some(first), Some(last)) = (line.cells.first(), line.cells.last()) {
+            let right = last.x + last.w;
+            let mut stroke = |x, y, w, h| out.push((Rect { x, y, w, h }, Decor::Line));
+            if i == 0 || self.paras[i - 1].line.table != line.table {
+                stroke(first.x, p.y, right - first.x, 1.0);
+            }
+            stroke(first.x, p.y + p.height, right - first.x + 1.0, 1.0);
+            for c in &line.cells {
+                stroke(c.x, p.y, 1.0, p.height);
+            }
+            stroke(right, p.y, 1.0, p.height);
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Decor {
+    /// Behind inline code.
+    Code,
+    CodeBlock,
+    Line,
+}
+
 impl Para {
-    fn push(&self, (r, style, x, w): (Range<usize>, Style, f32, f32), y: f32, h: f32, out: &mut Vec<Piece>) {
-        let text = self.line.text[r].trim_end_matches(['\n', '\r']);
-        if text.trim().is_empty() {
-            return;
-        }
-        out.push(Piece {
-            rect: Rect { x: x + self.line.indent, y, w, h },
-            text: text.replace('\t', "    "),
-            style,
-            size: self.line.size,
+    /// The laid-out texts of this line (itself, or its table cells) and where they start.
+    pub fn parts(&self) -> impl Iterator<Item = (&Line, &Layout<Style>, f32, f32)> {
+        let own = self.line.cells.is_empty().then_some((&self.line, &self.layout, self.line.indent, self.y));
+        let cells = self.line.cells.iter().zip(&self.cells).map(|(c, layout)| {
+            let spare = (c.w - 2.0 * CELL_X - layout.width()).max(0.0);
+            (&c.line, layout, c.x + CELL_X + spare * c.align, self.y + CELL_Y)
         });
+        own.into_iter().chain(cells)
+    }
+}
+
+/// A stretch of one style on one row, relative to its layout.
+pub struct StyledRun<'a> {
+    pub run: parley::layout::Run<'a, Style>,
+    pub clusters: Vec<parley::layout::Cluster<'a, Style>>,
+    pub range: Range<usize>,
+    pub style: Style,
+    pub x: f32,
+    pub w: f32,
+    /// The row's top, height and baseline.
+    pub top: f32,
+    pub height: f32,
+    pub baseline: f32,
+}
+
+pub fn each_run<'a>(layout: &'a Layout<Style>, mut f: impl FnMut(StyledRun<'a>)) {
+    for line in layout.lines() {
+        let m = line.metrics();
+        for run in line.runs() {
+            let mut open: Option<StyledRun<'a>> = None;
+            let mut next_x = None;
+            for c in run.visual_clusters() {
+                let x = next_x.unwrap_or_else(|| c.visual_offset().unwrap_or(0.0));
+                next_x = Some(x + c.advance());
+                let (style, range, w) = (c.style().brush, c.text_range(), c.advance());
+                match &mut open {
+                    Some(o) if o.style == style => {
+                        o.range = o.range.start.min(range.start)..o.range.end.max(range.end);
+                        o.w += w;
+                        o.clusters.push(c);
+                    }
+                    _ => {
+                        let started = StyledRun {
+                            run,
+                            clusters: vec![c],
+                            range,
+                            style,
+                            x,
+                            w,
+                            top: m.block_min_coord,
+                            height: m.line_height,
+                            baseline: m.baseline,
+                        };
+                        if let Some(done) = open.replace(started) {
+                            f(done);
+                        }
+                    }
+                }
+            }
+            if let Some(done) = open {
+                f(done);
+            }
+        }
     }
 }

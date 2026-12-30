@@ -1,9 +1,9 @@
 import { ListView, Palette as SystemPalette } from "std-widgets.slint";
 import { Theme, Palette, Icons, Icon, IconButton, PushButton, Field } from "theme.slint";
-import { Note, NoteView, TextPiece, RectPiece, BoxPiece, Thumb } from "note.slint";
+import { Note, NoteView, FindPanel, TextPiece, RectPiece, BoxPiece, ImagePiece, Thumb } from "note.slint";
 import { SettingsDialog, SettingsPage, LookTile } from "settings.slint";
 
-export { Theme, Palette, Note, TextPiece, RectPiece, BoxPiece, SettingsPage, LookTile }
+export { Theme, Palette, Note, TextPiece, RectPiece, BoxPiece, ImagePiece, SettingsPage, LookTile }
 
 export struct Row {
     id: string, title: string,
@@ -43,6 +43,8 @@ export global App {
     callback sync-now;
     callback open-settings;
     callback toggle-sidebar;
+    callback find;
+    callback share;
     /// Raised by Rust to put the cursor in the search box.
     in-out property <int> search-requests;
     callback shortcut(text: string, ctrl: bool, shift: bool, in-note: bool) -> bool;
@@ -248,9 +250,16 @@ component Sidebar inherits Rectangle {
             Rectangle {
                 width: 34px;
                 border-radius: Theme.p.radius;
-                background: Theme.p.accent;
+                background: Theme.look == "cyber" ? transparent : Theme.p.accent;
                 accessible-role: button;
                 accessible-label: "New note";
+                if Theme.look == "cyber": Path {
+                    // Cut corners.
+                    viewbox-width: 34; viewbox-height: 36;
+                    width: 100%; height: 100%;
+                    commands: "M8.5 0H34V27L25.5 36H0V9Z";
+                    fill: Theme.p.accent;
+                }
                 Icon { path: Icons.plus; tint: Theme.p.on-accent; }
                 TouchArea { clicked => { App.create(); } }
             }
@@ -328,7 +337,7 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         focus-on-click: false;
         capture-key-pressed(e) => {
-            App.shortcut(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift, note-has-focus) ? accept : reject
+            App.shortcut(e.text, e.modifiers.control || e.modifiers.meta, e.modifiers.shift, note-has-focus || (Note.find-open && Note.find-focused)) ? accept : reject
         }
         property <bool> note-has-focus;
         VerticalLayout {
@@ -364,10 +373,13 @@ export component AppWindow inherits Window {
                             Rectangle { horizontal-stretch: 1; }
                             if App.has-note && App.deleted: IconButton { path: Icons.restore; label: "Restore"; clicked => { App.restore(); } }
                             if App.has-note && !App.deleted: IconButton { path: App.preview ? Icons.edit : Icons.eye; label: App.preview ? "Edit (Ctrl+P)" : "Preview (Ctrl+P)"; clicked => { App.toggle-preview(); } }
+                            if App.has-note && !App.preview && !App.deleted: IconButton { path: Icons.search; label: "Find and replace (Ctrl+F)"; clicked => { App.find(); } }
+                            if App.has-note && !App.deleted: IconButton { path: Icons.printer; label: "Share as PDF"; clicked => { App.share(); } }
                             if App.has-note && !App.deleted: IconButton { path: Icons.pin; on: App.pinned; filled: App.pinned; label: App.pinned ? "Unpin (Ctrl+Shift+P)" : "Pin (Ctrl+Shift+P)"; clicked => { App.toggle-pin(); } }
                             if App.has-note && !App.deleted: IconButton { path: Icons.trash; label: "Move to trash"; clicked => { App.delete(); } }
                         }
                         Rectangle { height: 1px; background: Theme.p.border; }
+                        if App.has-note && Note.find-open: FindPanel { }
                         Rectangle {
                             vertical-stretch: 1;
                             if App.has-note: view := NoteView {

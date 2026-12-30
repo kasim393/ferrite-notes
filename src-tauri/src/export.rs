@@ -120,7 +120,7 @@ fn unique_name(used: &mut HashSet<String>, folder: &str, stem: &str) -> String {
     }
 }
 
-fn unused_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+pub fn unused_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let mut n = 1;
     loop {
         let path = match n {
