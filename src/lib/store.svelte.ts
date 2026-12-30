@@ -364,7 +364,7 @@ class Store {
   }
 
   setAppearance(look: Look, theme: Theme, persist = true) {
-    this.look = LOOKS.some((l) => l.value === look) ? look : 'macos';
+    this.look = look;
     this.theme = theme;
     this.applyAppearance();
     if (persist) {

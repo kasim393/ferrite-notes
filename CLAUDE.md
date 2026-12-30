@@ -20,7 +20,7 @@ portable zip), Linux, macOS, Android, and optionally iOS.
 | 8 | Portable zip, export, backups | ✅ Windows done. Linux AppImage / macOS .app not yet (need CI) |
 | — | SQLite size trim | ✅ Done (exe 6.96 → 6.73 MB, zip ~3.2 MB) |
 | 9 | Android (+ mobile layout) | 🚧 Works on a real phone (TESTING.md passed); release APK left |
-| — | Design / UX pass | ✅ Done (2026-11-11): macOS (default), Gaming, Terminal (CRT), Retro, E-ink; own title bar; Fe icon. On desktop and phone |
+| — | Design / UX pass | ✅ Done (2026-11-11), themes changed 2026-12-30: macOS, E-ink, Cyber; own title bar; Fe icon |
 | 10 | Hardening: perf targets, CI releases | Perf measured and tuned (2026-11-10). Logs dropped. CI after the design pass |
 
 Commits so far: `f8829a5` (M1–4) → `61ba0fe` (multi-check, icons) → `ee54d78` (sync) →
@@ -32,8 +32,7 @@ Commits so far: `f8829a5` (M1–4) → `61ba0fe` (multi-check, icons) → `ee54d
 ```
 src/                         Svelte 5 frontend (runes)
   App.svelte                 layout, toolbar, global shortcuts, close/blur save, back gesture
-  themes.css                 every theme's variables, scrollbars, checkboxes, Retro/Terminal looks
-  assets/retro/              generated worn-metal textures (WebP)
+  themes.css                 every theme's variables, scrollbars, checkboxes
   lib/api.ts                 typed invoke() wrappers + shared types
   lib/store.svelte.ts        all UI state; debounced, serialized saves; sync events
   lib/editor/setup.ts        minimal CodeMirror 6 + its theme (fonts/padding live HERE)
@@ -58,7 +57,6 @@ worker/                      Cloudflare Worker sync server (TypeScript, D1)
   scripts/setup.mjs          one-command deploy (npm run setup)
   test/sync.test.ts          Vitest in the Workers runtime (@cloudflare/vitest-plugin)
 scripts/package-portable.mjs builds release/Ferrite-Notes-<ver>-portable-windows-<arch>.zip
-scripts/gen-retro-textures.py  makes src/assets/retro/*.webp (Pillow + NumPy)
 scripts/gen-icon.py          draws src-tauri/icons/app-icon.png (then `npx tauri icon`)
 docs/screenshots/            README images, one per theme (taken from the real app)
 src-tauri/gen/android/       the generated Android project (MainActivity.kt has IME insets)
@@ -158,48 +156,23 @@ Run the Rust commands from `src-tauri/`, so `.cargo/config.toml` (the SQLite fla
 - **Sidebar collapses** with `Ctrl+B` or the toolbar's panel icon, remembered in localStorage
   (`ferrite:sidebarCollapsed`). It doesn't apply under 700 px, where list and note are
   separate screens.
-- **Themes ("looks")**: macOS (the default), Gaming, Terminal, Retro
-  and E-ink. Settings stores `look` (the theme) and `theme` (the mode: system, light or
-  dark). Unknown values fall back to macOS and system.
+- **Themes ("looks")**: macOS (the default everywhere), E-ink and Cyber. Settings stores `look` (the theme)
+  and `theme` (the mode: system, light or dark).
+  - `known_look` in `settings.rs` maps saved values when loading: Gaming was renamed to
+    Cyber (2026-12-30), and removed or unknown looks become the default (`DEFAULT_LOOK`).
   - `store.applyAppearance()` puts `data-look` and the resolved `data-mode` on `<html>`,
-    and follows the system's light/dark setting. Gaming, Terminal and Retro are dark-only,
-    so Settings hides the mode switch for them.
+    and follows the system's light/dark setting. Cyber is dark-only, so Settings hides the
+    mode switch for it.
   - `themes.css` holds every look's variables, plus thin rounded scrollbars
     (`::-webkit-scrollbar`) and checkboxes drawn by the theme (`appearance: none`; the
     tick is a data-URI SVG in `--check-icon`).
-  - Small touches per look: Gaming has a cyan bar on the open note and a cut-corner +
-    button; E-ink outlines the selected note.
-  - **Terminal is a vintage CRT.** A dark bezel around a screen with rounded corners,
-    scanlines and an edge fade (`.app::after`, `pointer-events: none`), a phosphor glow
-    (`text-shadow`), the selected note in inverse video, boxed buttons, a blinking block
-    cursor, and `# ` before the title. The screen is square: rounded corners didn't read as
-    a CRT, and a real bend would blur the text.
-  - **Retro is worn cassette-futurism hardware**, made to look realistic:
-    - Textures: scratched, rusty grey paint for the casing (`.window`), chipped mustard
-      paint for the panel (the sidebar, which re-scopes `--text`, `--surface` and so on),
-      and aged brass for the bezel around the LCD (`.pane`).
-    - The textures are seamless WebP tiles in `src/assets/retro/` (about 140 KB). They're
-      generated procedurally by `scripts/gen-retro-textures.py` (Pillow + NumPy, no
-      photos, no licence), so the build doesn't need Python.
-    - Screws are an SVG data URI in `--screw`. Positions in the `background` shorthand
-      must be four-value (`left 8px bottom 8px`): `8px bottom 8px` is invalid, and one
-      invalid value drops the whole background.
-    - The panel is worn most at the edges; a radial wash keeps the text in the middle
-      readable.
-    - Keys look like the hardware's: a domed face with grime at the edges, set in a black
-      well (a `box-shadow` ring). The window keys are printed MIN / MAX / OFF, and OFF
-      (close) is orange. Settings is a screwed-on mustard panel with LCD fields and the
-      same keys.
-    - The bezel has the panel's corner radius (`--radius-lg`, 12 px). The LCD is its own
-      rounded layer (`.pane::before`, 8 px radius, inset by `--bezel`), so it stays rounded
-      inside. The scanlines (`.pane::after`) use the same inset.
-    - A TX/RX lamp in the title bar is green when idle, blinks amber while saving or
-      syncing, and goes red on an error.
-  - The block cursor needs CodeMirror's `drawSelection()`, since the native caret can't be
-    a block. The selection colour is `--selection`.
-  - **Glass was removed.** It looked poor: washed-out text, see-through
-    Settings, and it depended on what was behind the window. The window is no longer
-    transparent.
+  - Small touches per look: Cyber has a cyan bar on the open note and a cut-corner + button;
+    E-ink outlines the selected note.
+  - The selection colour is `--selection`; it needs CodeMirror's `drawSelection()`.
+  - **Removed:** Terminal (a CRT) and Retro (worn hardware with textures) on 2026-12-30,
+    because nobody used them, and Glass (washed-out text) before that. A Windows 11 look was
+    tried the same day and dropped: it was too close to macOS to be worth a theme. The window
+    is not transparent.
 - **Own title bar** (`decorations: false`, `Titlebar.svelte`, desktop only). It drags the
   window (`data-tauri-drag-region`, double-click maximizes). macOS gets the three dots,
   the other looks Windows-style buttons; both on the right in Windows' order (minimize,
@@ -209,7 +182,7 @@ Run the Rust commands from `src-tauri/`, so `.cargo/config.toml` (the SQLite fla
 - **No typing sound.** It was built and then removed (2026-11-11), together with the idea
   of real Mechvibes-style recordings.
   - Fonts are system fonts only, nothing bundled: Segoe UI (macOS), Bahnschrift
-    (Gaming and E-ink, since 2026-11-20), Cascadia Mono / Consolas (Terminal).
+    (Cyber and E-ink).
   - Rejected along the way: warm cream with terracotta (the old look), four calmer themes
     (Graphite, Field, Ferrofluid, Classic), Glass, and the Sci-fi and Blueprint ideas.
   - Opening `localhost:1420` in a normal browser fails ("reading 'invoke'"). That's
@@ -268,12 +241,10 @@ Run the Rust commands from `src-tauri/`, so `.cargo/config.toml` (the SQLite fla
     `FERRITE_SEED_DB=<path>` plus the benchmark command.
   - **Scrolling with CPU drawing:** every effect over or behind a scrolling area is redrawn
     on each frame. Measured by CPU time of the WebView2 process tree during a 4 s scripted
-    scroll of a 600-line note (scroll test via CDP): macOS ~2.4 s, Retro was 11.9 s
-    (visible lag), Terminal ~4.3 s. Fixes, now ~2.5 s for all three: no blurred
-    `box-shadow` behind the text (Retro's vignette is a radial gradient instead), overlays
-    (scanlines, glare, vignette) on a cached layer with `will-change: transform`, and an
-    opaque background on the scroller (`.cm-scroller`, `.preview`). Check new effects the
-    same way.
+    scroll of a 600-line note (scroll test via CDP): macOS ~2.4 s, while the removed Retro
+    look once took 11.9 s (visible lag). Avoid blurred `box-shadow` behind text, put overlays
+    on a cached layer (`will-change: transform`), and give the scroller an opaque background.
+    Check new effects the same way.
   - **No log files.** They aren't worth it for a local app that never sends data
     anywhere. Only the startup marker and `eprintln!` remain.
 - **App icon:** iron's periodic-table tile: a big silver "Fe" on brushed dark iron, with

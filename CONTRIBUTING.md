@@ -28,8 +28,8 @@ are the way they are. Please skim it first.
   warnings.
 - New pure logic has a test. Database code takes a `&Connection`, so it can be tested
   with `db::open_in_memory()`.
-- UI changes are checked in **every theme** (macOS light and dark, Gaming, Terminal, Retro,
-  E-ink light and dark) and at a narrow width (under 700 px, the phone layout). A
+- UI changes are checked in **every theme** (macOS and E-ink in light and dark, and
+  Cyber) and at a narrow width (under 700 px, the phone layout). A
   screenshot in the pull request helps.
 - Walk through the relevant part of [TESTING.md](TESTING.md), and add a line there for new
   behaviour.

@@ -33,7 +33,7 @@ body:
     id: theme
     attributes:
       label: Theme
-      options: [macOS, Gaming, Terminal, Retro, E-ink, Not theme related]
+      options: [macOS, E-ink, Cyber, Not theme related]
   - type: checkboxes
     id: sync
     attributes:

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, AppResult};
 use crate::sync::SyncConfig;
 
-pub const LOOKS: &[&str] = &["macos", "gaming", "terminal", "retro", "eink"];
+pub const LOOKS: &[&str] = &["macos", "eink", "cyber"];
 pub const DEFAULT_LOOK: &str = "macos";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -53,9 +53,7 @@ impl Settings {
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             self.theme = "system".into();
         }
-        if !LOOKS.contains(&self.look.as_str()) {
-            self.look = DEFAULT_LOOK.into();
-        }
+        self.look = known_look(&self.look).into();
         let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         self.sync_token = clean(self.sync_token);
         self.sync_url = clean(self.sync_url).map(|u| {
@@ -84,11 +82,23 @@ impl Settings {
     }
 }
 
+/// The look to use for a saved value: renamed themes keep working, and removed
+/// (Terminal, Retro) or unknown ones fall back to the default.
+fn known_look(saved: &str) -> &str {
+    match saved {
+        "gaming" => "cyber", // its name up to 0.1.2
+        look if LOOKS.contains(&look) => look,
+        _ => DEFAULT_LOOK,
+    }
+}
+
 pub fn load(path: &Path) -> Settings {
-    fs::read_to_string(path)
+    let mut settings: Settings = fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    settings.look = known_look(&settings.look).into();
+    settings
 }
 
 /// Write to a temp file then rename, so a crash never leaves half a file.
@@ -97,4 +107,19 @@ pub fn save(path: &Path, settings: &Settings) -> AppResult<()> {
     fs::write(&tmp, serde_json::to_vec_pretty(settings)?)?;
     fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_looks_survive_renames_and_removals() {
+        assert_eq!(known_look("eink"), "eink");
+        assert_eq!(known_look("gaming"), "cyber");
+        for gone in ["retro", "terminal", "glass", ""] {
+            assert_eq!(known_look(gone), DEFAULT_LOOK);
+        }
+        assert!(LOOKS.contains(&DEFAULT_LOOK));
+    }
 }

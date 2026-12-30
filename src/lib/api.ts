@@ -3,15 +3,13 @@ import { invoke } from '@tauri-apps/api/core';
 export type ListFilter = 'notes' | 'trash';
 /** Light/dark mode. */
 export type Theme = 'system' | 'light' | 'dark';
-/** The visual theme. Gaming and Terminal are dark-only. */
-export type Look = 'macos' | 'gaming' | 'terminal' | 'retro' | 'eink';
+/** The visual theme. Rust picks the default for the OS and checks saved values (settings.rs). */
+export type Look = 'macos' | 'eink' | 'cyber';
 
 export const LOOKS: { value: Look; label: string; darkOnly: boolean }[] = [
   { value: 'macos', label: 'macOS', darkOnly: false },
-  { value: 'gaming', label: 'Gaming', darkOnly: true },
-  { value: 'terminal', label: 'Terminal', darkOnly: true },
-  { value: 'retro', label: 'Retro', darkOnly: true },
   { value: 'eink', label: 'E-ink', darkOnly: false },
+  { value: 'cyber', label: 'Cyber', darkOnly: true },
 ];
 
 export interface Note {

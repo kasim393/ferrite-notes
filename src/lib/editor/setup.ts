@@ -18,11 +18,7 @@ const theme = EditorView.theme({
   '.cm-scroller': { fontFamily: 'var(--font)', lineHeight: '1.6', padding: '12px 0 48px' },
   '.cm-content': { padding: '8px 28px', caretColor: 'var(--text)' },
   '.cm-placeholder': { color: 'var(--text-muted)' },
-  // The theme decides the cursor: a thin line, or a block in Terminal.
-  '.cm-cursor, .cm-dropCursor': {
-    borderLeftWidth: 'var(--cursor-width)',
-    borderLeftColor: 'var(--accent)',
-  },
+  '.cm-cursor, .cm-dropCursor': { borderLeftWidth: '1.5px', borderLeftColor: 'var(--accent)' },
   // drawSelection paints the selection itself, so the theme can colour it.
   '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground':
     { background: 'var(--selection)' },
@@ -139,7 +135,7 @@ export function createEditor(
       doc,
       extensions: [
         history(),
-        // CodeMirror's own cursor, so themes can make it a block (Terminal, Retro).
+        // CodeMirror's own cursor and selection, so themes can colour them.
         drawSelection({ cursorBlinkRate: 1000 }),
         theme,
         EditorView.lineWrapping,

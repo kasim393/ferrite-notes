@@ -69,10 +69,8 @@
   /** Fixed colours for each tile, so every tile shows its own theme: page, sidebar, accent, text. */
   const swatch: Record<Look, [string, string, string, string]> = {
     macos: ['#ffffff', '#f2f2f4', '#0a64ff', '#1d1d1f'],
-    gaming: ['#110d1c', '#171128', '#ff2e88', '#ede8ff'],
-    terminal: ['#04110d', '#04110d', '#8fffd6', '#8fffd6'],
-    retro: ['#1f2a17', '#c9a23a', '#e2742f', '#a8e06b'],
     eink: ['#f0efeb', '#e7e6e1', '#1a1a1a', '#1a1a1a'],
+    cyber: ['#110d1c', '#171128', '#ff2e88', '#ede8ff'],
   };
 
   const themes: { value: Theme; label: string }[] = [

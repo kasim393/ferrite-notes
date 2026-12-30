@@ -10,7 +10,7 @@ Windows · macOS · Linux · Android
 
 </div>
 
-![Ferrite Notes demo: typing a task list, ticking tasks, searching, and switching through the macOS, Terminal, Retro, Gaming and E-ink themes](docs/demo.webp)
+![Ferrite Notes demo: typing a task list, ticking tasks, searching, and switching through the macOS, E-ink and Cyber themes](docs/demo.webp)
 
 Ferrite Notes is a small notes app built with Rust and Tauri. It opens in about a third of a
 second, works fully offline, and keeps your notes as plain Markdown in a local SQLite
@@ -28,8 +28,8 @@ plain notes that just sync, with tasks, themes and self-hosted sync added.
   links and images.
 - **Instant search** across every note (about 5 ms for 5,000 notes).
 - **Pin, trash and restore.** Trash empties itself after 30 days.
-- **Five themes:** macOS (light and dark), Gaming, a vintage phosphor Terminal, a worn
-  cassette-futurism Retro, and E-ink (day and night). Each one draws its own title bar.
+- **Three themes:** macOS (light and dark), E-ink (day and night) and Cyber, a neon dark
+  theme. Each one draws its own title bar.
 - **Offline first, optional sync** through your own free Cloudflare Worker.
 - **Portable mode:** run it from a USB stick; everything stays in a folder next to the app.
 - **Your data stays yours:** export every note as `.md` files in a zip, and get a daily
@@ -40,12 +40,10 @@ plain notes that just sync, with tasks, themes and self-hosted sync added.
 
 | | |
 |---|---|
-| ![macOS dark](docs/screenshots/macos-dark.webp) | ![Terminal: green phosphor CRT](docs/screenshots/terminal.webp) |
-| macOS (dark) | Terminal |
-| ![Retro: worn mustard and grey hardware with a green LCD](docs/screenshots/retro.webp) | ![Gaming: dark violet with pink and cyan](docs/screenshots/gaming.webp) |
-| Retro | Gaming |
-| ![E-ink: black on paper, serif type](docs/screenshots/eink-light.webp) | |
-| E-ink | |
+| ![macOS light](docs/screenshots/macos-light.webp) | ![macOS dark](docs/screenshots/macos-dark.webp) |
+| macOS (light) | macOS (dark) |
+| ![E-ink: black on paper](docs/screenshots/eink-light.webp) | ![Cyber: dark violet with pink and cyan](docs/screenshots/cyber.webp) |
+| E-ink | Cyber |
 
 Pick one in **Settings** (the gear at the bottom of the sidebar). macOS and E-ink follow
 your system's light or dark mode, or you can fix one.

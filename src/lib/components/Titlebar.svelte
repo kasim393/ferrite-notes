@@ -13,10 +13,8 @@
 
   const titles: Record<Look, string> = {
     macos: 'Ferrite Notes',
-    gaming: 'FERRITE NOTES',
-    terminal: 'ferrite@notes: ~',
     eink: 'Ferrite Notes',
-    retro: 'FERRITE NOTES  MODEL FN-01',
+    cyber: 'FERRITE NOTES',
   };
 
   let maximized = $state(false);
@@ -34,14 +32,6 @@
 </script>
 
 <header class="titlebar" class:mac={store.look === 'macos'} data-tauri-drag-region>
-  <!-- Retro only (themes.css): a lamp showing save and sync activity. -->
-  <span
-    class="lamp"
-    class:busy={store.saveStatus === 'saving' || store.syncStatus.state === 'syncing'}
-    class:error={store.saveStatus === 'error' || store.syncStatus.state === 'error'}
-    data-tauri-drag-region>TX/RX</span
-  >
-
   <span class="title" data-tauri-drag-region>{titles[store.look]}</span>
 
   {#if store.look === 'macos'}
@@ -53,15 +43,14 @@
     </div>
   {:else}
     <div class="controls">
-      <!-- Retro shows the printed .key-label instead of the icon (themes.css). -->
       <button onclick={minimize} aria-label="Minimize" title="Minimize">
-        <Icon name="minimize" size={16} /><span class="key-label">MIN</span>
+        <Icon name="minimize" size={16} />
       </button>
       <button onclick={toggleMaximize} aria-label={maximized ? 'Restore' : 'Maximize'} title={maximized ? 'Restore' : 'Maximize'}>
-        <Icon name={maximized ? 'restoreWindow' : 'maximize'} size={14} /><span class="key-label">{maximized ? 'RST' : 'MAX'}</span>
+        <Icon name={maximized ? 'restoreWindow' : 'maximize'} size={14} />
       </button>
       <button class="close" onclick={close} aria-label="Close" title="Close">
-        <Icon name="close" size={16} /><span class="key-label">OFF</span>
+        <Icon name="close" size={16} />
       </button>
     </div>
   {/if}
