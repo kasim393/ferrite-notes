@@ -20,6 +20,8 @@ mod sync;
 #[path = "../../src-tauri/src/util.rs"]
 mod util;
 
+mod code;
+mod diagram;
 mod doc;
 mod editor;
 mod pdf;
@@ -105,6 +107,11 @@ fn data_dir() -> AppResult<(PathBuf, bool)> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(diagram::ARGUMENT) {
+        diagram::draw_and_end(&args.next().unwrap_or_default());
+    }
+
     // TLS for sync uses rustls with the small `ring` crypto backend.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

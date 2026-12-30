@@ -5,7 +5,6 @@ export struct LookTile { value: string, label: string, bg: color, side: color, a
 export global SettingsPage {
     in property <[LookTile]> looks;
     in property <string> mode;
-    in property <bool> has-modes;
     in property <bool> portable;
     in property <string> data-dir;
     in property <string> exported;
@@ -44,7 +43,7 @@ component Mode inherits Rectangle {
         padding-right: 14px;
         Text { text: root.label; font-size: 15px; color: root.on ? Theme.p.text : Theme.p.muted; vertical-alignment: center; }
     }
-    TouchArea { clicked => { SettingsPage.set-mode(root.value); } }
+    TouchArea { mouse-cursor: pointer; clicked => { SettingsPage.set-mode(root.value); } }
 }
 
 export component SettingsDialog inherits Rectangle {
@@ -102,10 +101,10 @@ export component SettingsDialog inherits Rectangle {
                                 Rectangle { x: 34% * parent.width + 6px; y: 24px; width: (66% * parent.width - 12px) * 0.4; height: 4px; border-radius: 2px; background: l.accent; }
                             }
                             Text { y: 51px; text: l.label; font-size: 12.75px; color: Theme.p.text; }
-                            pick := TouchArea { clicked => { SettingsPage.set-look(l.value); } }
+                            pick := TouchArea { mouse-cursor: pointer; clicked => { SettingsPage.set-look(l.value); } }
                         }
                     }
-                    if SettingsPage.has-modes: HorizontalLayout {
+                    HorizontalLayout {
                         alignment: start;
                         Rectangle {
                             border-radius: Theme.p.radius;
@@ -118,7 +117,6 @@ export component SettingsDialog inherits Rectangle {
                             }
                         }
                     }
-                    if !SettingsPage.has-modes: Hint { text: "This theme is always dark."; }
                 }
                 Rectangle { height: 1px; background: Theme.p.border; }
                 VerticalLayout {

@@ -6,9 +6,13 @@ use crate::{LookTile, Palette};
 
 pub struct Look {
     pub palette: Palette,
+    pub code: Code,
     pub fonts: &'static [&'static str],
 }
 
+fn code(keyword: u32, string: u32, number: u32, name: u32) -> Code {
+    [hex(keyword), hex(string), hex(number), hex(name)]
+}
 fn hex(v: u32) -> Color {
     Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
@@ -21,14 +25,20 @@ const SEGOE: &[&str] = &["Segoe UI Variable Text", "Segoe UI Variable", "Segoe U
 const DIN: &[&str] = &["Bahnschrift", "DIN Alternate", "Roboto Condensed", "Arial Narrow", "sans-serif"];
 pub const MONO: &[&str] = &["Cascadia Mono", "SF Mono", "Menlo", "Consolas", "Roboto Mono", "monospace"];
 
-pub fn has_modes(look: &str) -> bool {
-    look != "cyber"
+/// The look to use for a saved one: another version may have had more of them.
+pub fn known(look: &str) -> &'static str {
+    if look == "eink" { "eink" } else { "macos" }
 }
+
+/// Colours for code: keywords, strings, numbers and names.
+pub type Code = [Color; 4];
 
 pub fn look(name: &str, dark: bool) -> Look {
     match (name, dark) {
+        // Muted, to stay close to paper.
         ("eink", false) => Look {
             fonts: DIN,
+            code: code(0x7d2424, 0x3a5220, 0x634b0c, 0x2c4668),
             palette: Palette {
                 bg: hex(0xf0efeb),
                 surface: hex(0xe7e6e1),
@@ -51,6 +61,7 @@ pub fn look(name: &str, dark: bool) -> Look {
         },
         ("eink", true) => Look {
             fonts: DIN,
+            code: code(0xd99a90, 0xa9bf95, 0xc9b36a, 0xa9b8cc),
             palette: Palette {
                 bg: hex(0x121212),
                 surface: hex(0x181818),
@@ -71,41 +82,15 @@ pub fn look(name: &str, dark: bool) -> Look {
                 ..paper_shape(accented(0xd8d6cf, 0x121212, light()))
             },
         },
-        ("cyber", _) => Look {
-            fonts: DIN,
-            palette: Palette {
-                bg: hex(0x110d1c),
-                surface: hex(0x171128),
-                surface_2: hex(0x241b3e),
-                selected: hex(0x2a1f4a),
-                selected_text: hex(0xffffff),
-                selected_muted: hex(0xa99fd0),
-                border: hex(0x2e2350),
-                text: hex(0xede8ff),
-                muted: hex(0x8c82b0),
-                mark: hex(0x5a1e7a),
-                danger: hex(0xff4d5e),
-                ok: hex(0x22e5ff),
-                warn: hex(0xffc23d),
-                scroll: tint(0xff2e88, 0.45),
-                check_border: hex(0x6b5d9c),
-                check_bg: hex(0x22e5ff),
-                check_tick: hex(0x110d1c),
-                radius: 3.0,
-                radius_sm: 2.0,
-                radius_lg: 4.0,
-                check_radius: 2.0,
-                bar_bg: hex(0x0c0915),
-                bar_text: hex(0xff2e88),
-                bar_border: hex(0xff2e88),
-                bar_weight: 700,
-                bar_tracking: 2.6,
-                ..accented(0xff2e88, 0x12061a, light())
-            },
+        // GitHub's colours, a little darker for our darker background.
+        (_, false) => Look {
+            fonts: SEGOE,
+            code: code(0xb31d28, 0x0a3069, 0x0550ae, 0x6f42c1),
+            palette: finish(light()),
         },
-        (_, false) => Look { fonts: SEGOE, palette: finish(light()) },
         (_, true) => Look {
             fonts: SEGOE,
+            code: code(0xff8f87, 0xa5d6ff, 0x79c0ff, 0xd2a8ff),
             palette: finish(Palette {
                 bg: hex(0x1e1e20),
                 surface: hex(0x29292c),
@@ -190,8 +175,6 @@ fn light() -> Palette {
         radius_sm: 6.0,
         radius_lg: 12.0,
         check_radius: 4.0,
-        bar_weight: 500,
-        bar_tracking: 0.0,
     }
 }
 
@@ -199,7 +182,6 @@ pub fn tiles() -> Vec<LookTile> {
     [
         ("macos", "macOS", 0xffffff, 0xf2f2f4, 0x0a64ff, 0x1d1d1f),
         ("eink", "E-ink", 0xf0efeb, 0xe7e6e1, 0x1a1a1a, 0x1a1a1a),
-        ("cyber", "Cyber", 0x110d1c, 0x171128, 0xff2e88, 0xede8ff),
     ]
     .into_iter()
     .map(|(value, label, bg, side, accent, text)| LookTile {
@@ -211,4 +193,32 @@ pub fn tiles() -> Vec<LookTile> {
         text: hex(text),
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn light(c: Color) -> f32 {
+        let part = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(c.red()) + 0.7152 * part(c.green()) + 0.0722 * part(c.blue())
+    }
+
+    #[test]
+    fn code_is_easy_to_read_in_every_theme() {
+        for tile in tiles() {
+            for dark in [false, true] {
+                let look = look(&tile.value, dark);
+                assert_eq!(known(&tile.value), tile.value.as_str());
+                for c in look.code {
+                    let (a, b) = (light(c), light(look.palette.surface_2));
+                    let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(contrast >= 4.5, "{} dark={dark} {c:?} {contrast}", tile.value);
+                }
+            }
+        }
+    }
 }

@@ -14,9 +14,9 @@ use crate::doc::{bold_weight, Decor, Doc, Fonts, Ink, Line, Pos, Rect};
 use crate::editor::{Editor, Key};
 use crate::error::AppResult;
 use crate::notes::{self, ListFilter, NoteSummary};
-use crate::pictures::{self, Picture};
+use crate::pictures::{self, Loaded, Picture};
 use crate::sync::{self, SyncState, SyncStatus, Trigger};
-use crate::{export, pdf, preview, settings, system, themes, util};
+use crate::{diagram, export, pdf, preview, settings, system, themes, util};
 use crate::{App, AppState, AppWindow, BoxPiece, ImagePiece, Note, Palette, RectPiece, Row, SettingsPage, TextPiece, Theme};
 
 const SAVE_DELAY: Duration = Duration::from_millis(400);
@@ -58,6 +58,9 @@ pub struct Ui {
     state: Arc<AppState>,
     fonts: Fonts,
     palette: Palette,
+    code: themes::Code,
+    /// The theme and its mode, such as "eink-dark".
+    style: String,
     remembered: Remembered,
     current: Option<notes::Note>,
     editor: Editor,
@@ -102,6 +105,8 @@ pub fn start(window: &AppWindow, state: Arc<AppState>) -> AppResult<()> {
         state: state.clone(),
         fonts,
         palette: Palette::default(),
+        code: Default::default(),
+        style: String::new(),
         remembered,
         current: None,
         editor: Editor::default(),
@@ -187,9 +192,14 @@ fn connect(window: &AppWindow) {
     let note = Note::get(window);
     note.on_resized(|| with(Ui::resized));
     note.on_scrolled(|| with(Ui::scrolled));
-    note.on_over_link(|x, y| {
+    note.on_over_action(|x, y| {
         let mut over = false;
-        with(|u| over = u.previewing && u.preview_doc.hit_link(x - LEFT, y - TOP).is_some());
+        let (x, y) = (x - LEFT, y - TOP);
+        with(|u| over = if u.previewing {
+            u.preview_doc.hit_link(x, y).is_some() || u.preview_doc.hit_box(x, y).is_some()
+        } else {
+            u.editor.doc.hit_box(x, y).is_some()
+        });
         over
     });
     note.on_pointer(|x, y, clicks, shift, moving| with(|u| u.pointer(x, y, clicks, shift, moving)));
@@ -466,42 +476,58 @@ impl Ui {
 
     fn layout_preview(&mut self) {
         let width = self.editor.doc.width;
-        let lines = if self.previewing { self.preview_lines(width, f32::INFINITY) } else { Vec::new() };
+        let lines = if self.previewing { self.preview_lines(width, f32::INFINITY, &self.style.clone()) } else { Vec::new() };
         self.preview_doc.set(&mut self.fonts, lines, width);
     }
 
-    /// The open note as styled lines. Starts loading images that aren't here yet.
-    fn preview_lines(&mut self, width: f32, height: f32) -> Vec<Line> {
+    /// The open note as styled lines, with diagrams in the colours of `style`. Starts loading
+    /// pictures that aren't here yet.
+    fn preview_lines(&mut self, width: f32, height: f32, style: &str) -> Vec<Line> {
         let Some(n) = &self.current else { return Vec::new() };
         let mut wanted = Vec::new();
-        let lines = preview::lines(&n.body, &mut |url| match self.pictures.get(url) {
-            Some(Picture::Ready(image)) => {
-                let size = image.size();
-                let (w, h) = (size.width.max(1) as f32, size.height.max(1) as f32);
-                let scale = (width / w).min(height / h).min(1.0);
-                Some((w * scale, h * scale))
+        let mut diagrams = Vec::new();
+        let lines = preview::lines(&n.body, style, &mut |url| {
+            let drawn = diagram::parts(url).is_some();
+            if drawn {
+                diagrams.push(url.to_string());
             }
-            Some(_) => None,
-            None => {
-                if url.starts_with("https://") && !wanted.iter().any(|w| w == url) {
-                    wanted.push(url.to_string());
+            match self.pictures.get(url) {
+                Some(Picture::Ready(image)) => {
+                    let (w, h) = image.size;
+                    let scale = (width / w).min(height / h).min(1.0);
+                    Some((w * scale, h * scale))
                 }
-                None
+                Some(_) => None,
+                None => {
+                    if (drawn || url.starts_with("https://")) && !wanted.iter().any(|w| w == url) {
+                        wanted.push(url.to_string());
+                    }
+                    None
+                }
             }
+        });
+        // Earlier versions of a diagram that has been edited.
+        self.pictures.retain(|url, _| {
+            diagram::parts(url).is_none_or(|(s, _)| s != style) || diagrams.contains(url)
         });
         if !wanted.is_empty() {
             self.pictures.extend(wanted.iter().map(|u| (u.clone(), Picture::Loading)));
-            pictures::load(wanted, |url, pixels| with(|u| u.picture_done(&url, pixels)));
+            // Diagrams don't wait for the web.
+            let (drawn, web): (Vec<_>, Vec<_>) = wanted.into_iter().partition(|u| diagram::parts(u).is_some());
+            for urls in [drawn, web] {
+                pictures::load(urls, |url, pixels| with(|u| u.picture_done(&url, pixels)));
+            }
         }
         lines
     }
 
-    fn picture_done(&mut self, url: &str, pixels: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>) {
-        // Another note may be open by now.
-        let Some(slot) = self.pictures.get_mut(url) else { return };
-        *slot = pixels.map_or(Picture::Failed, |p| Picture::Ready(slint::Image::from_rgba8(p)));
-        self.layout_preview();
-        self.draw();
+    fn picture_done(&mut self, url: &str, pixels: Option<pictures::Pixels>) {
+        // Another note may be open by now, or the diagram has changed.
+        if let Some(slot) = self.pictures.get_mut(url) {
+            *slot = pixels.map_or(Picture::Failed, |p| Picture::Ready(Loaded::new(p)));
+            self.layout_preview();
+            self.draw();
+        }
         if self.share_waiting && !self.loading() {
             self.share_pdf();
         }
@@ -517,7 +543,7 @@ impl Ui {
         self.flush();
         let Some(n) = &self.current else { return };
         let (title, _) = notes::title_and_snippet(&n.body);
-        let lines = self.preview_lines(pdf::WIDTH, pdf::HEIGHT);
+        let lines = self.preview_lines(pdf::WIDTH, pdf::HEIGHT, diagram::PAPER);
         self.share_waiting = self.loading();
         if self.share_waiting {
             self.show_saved("Loading pictures…", false); // `picture_done` carries on.
@@ -526,7 +552,7 @@ impl Ui {
         let pictures = &self.pictures;
         let made = pdf::make(&mut self.fonts, &title, lines, |url| match pictures.get(url) {
             Some(Picture::Ready(image)) => {
-                let p = image.to_rgba8()?;
+                let p = image.full.to_rgba8()?;
                 Some((p.as_bytes().to_vec(), p.width(), p.height()))
             }
             _ => None,
@@ -1013,6 +1039,10 @@ impl Ui {
             Ink::Text => self.palette.text,
             Ink::Muted => self.palette.muted,
             Ink::Accent => self.palette.accent,
+            Ink::Keyword => self.code[0],
+            Ink::Str => self.code[1],
+            Ink::Number => self.code[2],
+            Ink::Name => self.code[3],
         }
     }
 
@@ -1026,6 +1056,7 @@ impl Ui {
 
         let (mut pieces, mut backs, mut boxes, mut images) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut buf, mut decor) = (Vec::new(), Vec::new());
+        let dpi = self.window.upgrade().map_or(1.0, |w| w.window().scale_factor());
         let rect = |r: Rect, color, radius| RectPiece {
             x: r.x + LEFT,
             y: r.y + TOP,
@@ -1053,19 +1084,6 @@ impl Ui {
                     underline: t.style.underline,
                 });
             }
-            if !p.line.marker.is_empty() {
-                pieces.push(TextPiece {
-                    x: LEFT + p.line.indent - 18.0,
-                    y: p.y + TOP,
-                    w: 18.0,
-                    h: p.line.line_height,
-                    text: p.line.marker.as_str().into(),
-                    color: self.palette.text,
-                    size: p.line.size,
-                    weight: 400,
-                    ..Default::default()
-                });
-            }
             if let (Some(b), Some((_, checked))) = (doc.box_rect(i), p.line.task) {
                 boxes.push(BoxPiece { x: b.x + LEFT, y: b.y + TOP, checked });
             }
@@ -1073,7 +1091,7 @@ impl Ui {
                 if let Some(Picture::Ready(image)) = self.pictures.get(&p.url) {
                     let y = doc.paras[i].y + TOP;
                     let x = doc.paras[i].line.indent + LEFT;
-                    images.push(ImagePiece { x, y, w: p.w, h: p.h, image: image.clone() });
+                    images.push(ImagePiece { x, y, w: p.w, h: p.h, image: image.sized(p.w * dpi, p.h * dpi) });
                 }
             }
             doc.decor(i, &mut decor);
@@ -1081,6 +1099,7 @@ impl Ui {
                 backs.push(match kind {
                     Decor::Code => rect(r, self.palette.surface_2, 4.0),
                     Decor::CodeBlock => rect(r, self.palette.surface_2, self.palette.radius),
+                    Decor::Shade => rect(r, self.palette.surface_2.with_alpha(0.5), 0.0),
                     Decor::Line => rect(r, self.palette.border, 0.0),
                 });
             }
@@ -1125,8 +1144,9 @@ impl Ui {
         let mut system_dark = false;
         self.show(|w| system_dark = w.get_system_dark());
         let dark = s.theme == "dark" || (s.theme == "system" && system_dark);
-        let look = themes::look(&s.look, dark);
-        self.palette = look.palette;
+        let name = themes::known(&s.look);
+        let look = themes::look(name, dark);
+        (self.palette, self.code) = (look.palette, look.code);
         let font = self.fonts.pick(look.fonts);
         if font != self.fonts.ui {
             self.fonts.ui = font;
@@ -1134,17 +1154,17 @@ impl Ui {
             self.preview_doc.clear();
             let width = self.editor.doc.width;
             self.editor.relayout(&mut self.fonts, width);
-            self.layout_preview();
         }
+        self.style = format!("{name}-{}", if dark { "dark" } else { "light" });
+        self.layout_preview();
         self.show(|w| {
             let t = Theme::get(w);
             t.set_p(self.palette.clone());
-            t.set_look(s.look.as_str().into());
+            t.set_look(name.into());
             t.set_font(self.fonts.ui.as_str().into());
             t.set_mono(self.fonts.mono.as_str().into());
             let page = SettingsPage::get(w);
             page.set_mode(s.theme.as_str().into());
-            page.set_has_modes(themes::has_modes(&s.look));
         });
         self.show_sync(&self.state.sync.status());
         self.draw();

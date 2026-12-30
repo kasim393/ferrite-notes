@@ -7,12 +7,11 @@ export struct Palette {
     scroll: color, check-border: color, check-bg: color, check-tick: color,
     bar-bg: color, bar-text: color, bar-border: color,
     radius: length, radius-sm: length, radius-lg: length, check-radius: length,
-    bar-weight: int, bar-tracking: length,
 }
 
 export global Theme {
     in property <Palette> p;
-    /// "macos", "eink" or "cyber".
+    /// "macos" or "eink".
     in property <string> look;
     in property <string> font;
     in property <string> mono;
@@ -79,6 +78,7 @@ export component IconButton inherits Rectangle {
         tint: root.on ? Theme.p.accent : touch.has-hover ? Theme.p.text : Theme.p.muted;
     }
     touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
     if root.label != "": Tooltip { Text { text: root.label; } }
@@ -107,7 +107,7 @@ export component PushButton inherits Rectangle {
             horizontal-alignment: center;
         }
     }
-    touch := TouchArea { clicked => { root.clicked(); } }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 // The find panel's buttons.
@@ -129,7 +129,7 @@ export component SmallButton inherits Rectangle {
         padding-right: 10px;
         Text { text: root.text; color: root.on ? Theme.p.accent : Theme.p.text; font-size: 13px; vertical-alignment: center; }
     }
-    touch := TouchArea { clicked => { root.clicked(); } }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 export component Field inherits Rectangle {

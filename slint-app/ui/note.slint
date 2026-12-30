@@ -38,7 +38,8 @@ export global Note {
     in-out property <int> copy-requests;
     in-out property <int> url-requests;
     in-out property <string> payload;
-    pure callback over-link(x: length, y: length) -> bool;
+    /// A link or a checkbox is at this point.
+    pure callback over-action(x: length, y: length) -> bool;
 
     // Find and replace.
     in-out property <bool> find-open;
@@ -174,7 +175,8 @@ export component NoteView inherits Rectangle {
             background: r.color;
         }
         for t in Note.pieces: Text {
-            x: t.x; y: t.y; width: t.w + 6px; height: t.h;
+            // Taller than its row, or big headings lose the bottoms of their g and y.
+            x: t.x; y: t.y - 6px; width: t.w + 6px; height: t.h + 12px;
             text: t.text;
             color: t.color;
             font-size: t.size;
@@ -182,8 +184,8 @@ export component NoteView inherits Rectangle {
             font-italic: t.italic;
             font-family: t.mono ? Theme.mono : Theme.font;
             vertical-alignment: center;
-            if t.underline: Rectangle { y: t.h / 2 + t.size * 0.47; width: t.w; height: 1px; background: t.color; }
-            if t.strike: Rectangle { y: t.h / 2; width: t.w; height: 1px; background: t.color; }
+            if t.underline: Rectangle { x: 0px; y: parent.height / 2 + t.size * 0.47; width: t.w; height: 1px; background: t.color; }
+            if t.strike: Rectangle { x: 0px; y: parent.height / 2; width: t.w; height: 1px; background: t.color; }
         }
         for b in Note.boxes: Rectangle {
             x: b.x; y: b.y; width: 16px; height: 16px;
@@ -218,7 +220,7 @@ export component NoteView inherits Rectangle {
             property <int> clicks: 1;
             property <duration> last;
             property <bool> shift;
-            mouse-cursor: Note.over-link(self.mouse-x, self.mouse-y) ? MouseCursor.pointer
+            mouse-cursor: Note.over-action(self.mouse-x, self.mouse-y) ? MouseCursor.pointer
                 : Note.editable ? MouseCursor.text : MouseCursor.default;
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {

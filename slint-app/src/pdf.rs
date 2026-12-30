@@ -31,6 +31,7 @@ const MUTED: u32 = 0x777777;
 const LINK: u32 = 0x1a4fb5;
 const LINE: u32 = 0xbbbbbb;
 const TINT: u32 = 0xf1f1f1;
+const SHADE: u32 = 0xf7f7f7;
 
 /// Pixels of a loaded picture: RGBA, width, height.
 pub type Pixels = (Vec<u8>, u32, u32);
@@ -45,14 +46,13 @@ pub fn make(
     let screen = std::mem::replace(&mut fonts.ui, paper);
     let mut doc = Doc::default();
     doc.set(fonts, lines, WIDTH);
-    let bytes = draw(&doc, fonts, title, pixels);
+    let bytes = draw(&doc, title, pixels);
     fonts.ui = screen;
     bytes
 }
 
 fn draw(
     doc: &Doc,
-    fonts: &mut Fonts,
     title: &str,
     pixels: impl Fn(&str) -> Option<Pixels>,
 ) -> AppResult<Vec<u8>> {
@@ -81,7 +81,11 @@ fn draw(
                 // A long code block goes on over several pages.
                 let (y0, y1) = (r.y.max(top), (r.y + r.h).min(end).min(top + HEIGHT + 12.0));
                 let r = Rect { y: y0, h: y1 - y0, ..r };
-                let color = if kind == Decor::Line { LINE } else { TINT };
+                let color = match kind {
+                    Decor::Line => LINE,
+                    Decor::Shade => SHADE,
+                    Decor::Code | Decor::CodeBlock => TINT,
+                };
                 if r.h > 0.0 && (kind != Decor::Code || on_page(r.y)) {
                     fill(&mut s, rect_path(r), color);
                 }
@@ -100,16 +104,6 @@ fn draw(
                 if on_page(p.y) {
                     checkbox(&mut s, b, done);
                 }
-            }
-            if !p.line.marker.is_empty() && on_page(p.y) {
-                let marker = Line {
-                    text: p.line.marker.clone(),
-                    size: p.line.size,
-                    line_height: p.line.line_height,
-                    ..Default::default()
-                };
-                let layout = fonts.layout(&marker, 100.0);
-                text(&mut s, &mut faces, &marker, &layout, p.line.indent - 18.0, p.y, &on_page, &mut links);
             }
             for (line, layout, left, y) in p.parts() {
                 text(&mut s, &mut faces, line, layout, left, y, &on_page, &mut links);
@@ -132,7 +126,7 @@ fn draw(
 }
 
 /// Where each page starts. Rows, table rows and pictures are never cut in half, short code
-/// blocks stay whole, and a heading moves along with the text under it.
+/// blocks stay whole, and a heading moves along with what is under it.
 fn page_tops(doc: &Doc) -> Vec<f32> {
     let mut tops = vec![0.0];
     let mut place = |from: f32, to: f32| {
@@ -141,14 +135,21 @@ fn page_tops(doc: &Doc) -> Vec<f32> {
             tops.push(from);
         }
     };
+    // The top of the headings right above, if any.
+    let mut above = None;
     for p in &doc.paras {
+        let headings = above.take();
         let whole = !p.cells.is_empty() || p.line.picture.is_some();
         if whole || (p.line.block == Block::Code && p.height < HEIGHT * 0.6) {
-            let pad = if p.line.block == Block::Code { 12.0 } else { 0.0 };
-            place(p.y - pad, p.y + p.height + pad);
+            let pad = p.line.pad();
+            let (from, to) = (p.y - pad, p.y + p.height + pad);
+            place(headings.filter(|top| to - top <= HEIGHT).unwrap_or(from), to);
             continue;
         }
         let heading = if p.line.base.bold { 60.0 } else { 0.0 };
+        if p.line.base.bold {
+            above = headings.or(Some(p.y));
+        }
         for row in p.layout.lines() {
             let m = row.metrics();
             place(p.y + m.block_min_coord, p.y + m.block_max_coord + heading);
@@ -219,6 +220,10 @@ fn text(
             Ink::Text => TEXT,
             Ink::Muted => MUTED,
             Ink::Accent => LINK,
+            Ink::Keyword => 0xb31d28,
+            Ink::Str => 0x0a3069,
+            Ink::Number => 0x0550ae,
+            Ink::Name => 0x6f42c1,
         };
         let (x, y) = (left + r.x, top + r.baseline);
         s.set_stroke(None);
@@ -291,7 +296,7 @@ mod tests {
             "| 1 | 2 |\n".repeat(60),
             "code\n".repeat(120),
         );
-        let lines = preview::lines(&body, &mut |_| None);
+        let lines = preview::lines(&body, "macos-light", &mut |_| None);
         let mut doc = Doc::default();
         doc.set(&mut fonts, lines.clone(), WIDTH);
         let tops = page_tops(&doc);
@@ -300,6 +305,17 @@ mod tests {
 
         let pdf = make(&mut fonts, "Title", lines, |_| None).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn a_heading_stays_with_the_picture_under_it() {
+        let mut fonts = Fonts::for_tests();
+        let body = "Title\n\n## One\n\n```mermaid\na\n```\n\n## Two\n\n```mermaid\nb\n```\n";
+        let mut doc = Doc::default();
+        let size = HEIGHT * 0.8;
+        doc.set(&mut fonts, preview::lines(body, "macos-light", &mut |_| Some((100.0, size))), WIDTH);
+        let two = doc.paras.iter().find(|p| p.line.text == "Two").unwrap().y;
+        assert_eq!(page_tops(&doc), [0.0, two]);
     }
 
     /// Writes a PDF of a markdown file to look at:
@@ -311,7 +327,7 @@ mod tests {
         let mut fonts = Fonts::for_tests();
         fonts.mono = fonts.pick(crate::themes::MONO);
         let mut size = |_: &str| Some((120.0, 80.0));
-        let lines = preview::lines(&body, &mut size);
+        let lines = preview::lines(&body, "macos-light", &mut size);
         let pixels = |_: &str| Some(([200, 60, 40, 255].repeat(120 * 80), 120, 80));
         let pdf = make(&mut fonts, "Sample", lines, pixels).unwrap();
         std::fs::write(std::env::var("FERRITE_PDF_OUT").unwrap(), pdf).unwrap();

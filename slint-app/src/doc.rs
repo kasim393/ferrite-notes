@@ -22,8 +22,8 @@ const PREVIEW_BOX_GAP: f32 = 6.0;
 /// Space around inline code in the preview, on its tinted background.
 const CODE_PAD: f32 = 5.0;
 /// Space inside a table cell, left and right, and above and below.
-pub const CELL_X: f32 = 10.0;
-pub const CELL_Y: f32 = 4.0;
+pub const CELL_X: f32 = 13.0;
+pub const CELL_Y: f32 = 6.0;
 /// Inline code in the preview is a little smaller than the text around it.
 const SMALL: f32 = 0.92;
 
@@ -33,6 +33,11 @@ pub enum Ink {
     Text,
     Muted,
     Accent,
+    /// Preview: colours in code blocks.
+    Keyword,
+    Str,
+    Number,
+    Name,
 }
 
 /// How a piece of text looks. Doubles as Parley's "brush", so it comes back per glyph run.
@@ -74,12 +79,16 @@ pub struct Line {
     pub gap_after: f32,
     /// Preview: a bullet or number in the margin.
     pub marker: String,
-    /// Preview: a tinted background (code block) or a bar on the left (quote).
+    /// Preview: what is drawn with the text.
     pub block: Block,
+    /// Preview: the quotes this line is in, outermost first, each with its bar's position.
+    pub quotes: Vec<(usize, f32)>,
     /// Preview: this line is a table row (`text` is empty then).
     pub cells: Vec<Cell>,
     /// Which table the row belongs to, counted from 1.
     pub table: usize,
+    /// Every other table row is tinted.
+    pub shaded: bool,
     /// Preview: this line is a picture.
     pub picture: Option<Picture>,
 }
@@ -106,9 +115,14 @@ pub enum Block {
     #[default]
     None,
     Code,
-    Quote,
+    /// A line across, as thick as the row is high.
     Rule,
+    /// A big heading, with a thin line under it.
+    Heading,
 }
+
+/// The line under a big heading: this far below it, in parts of the text size.
+pub const UNDER_HEADING: f32 = 0.3;
 
 /// A laid-out line. Positions inside it are byte offsets into `line.text`.
 pub struct Para {
@@ -116,6 +130,8 @@ pub struct Para {
     pub layout: Layout<Style>,
     /// One per table cell.
     pub cells: Vec<Layout<Style>>,
+    /// The bullet or number, laid out.
+    marker: Option<(Line, Layout<Style>)>,
     pub y: f32,
     pub height: f32,
 }
@@ -319,7 +335,22 @@ impl Doc {
                         .map(|c| c.height() + 2.0 * CELL_Y)
                         .fold(layout.height().max(line.line_height), f32::max),
                 };
-                Para { line, layout, cells, y: 0.0, height }
+                let marker = (!line.marker.is_empty()).then(|| {
+                    // Bullets use the code font: they are small in most others, and square in
+                    // Bahnschrift.
+                    let mono = !line.marker.ends_with('.');
+                    let scale = if mono { 1.2 } else { 1.0 };
+                    let marker = Line {
+                        text: line.marker.clone(),
+                        base: Style { ink: line.base.ink, mono, ..Default::default() },
+                        size: line.size * scale,
+                        line_height: line.line_height,
+                        ..Default::default()
+                    };
+                    let layout = fonts.layout(&marker, 1e5);
+                    (marker, layout)
+                });
+                Para { line, layout, cells, marker, y: 0.0, height }
             })
             .collect();
         let old_end = self.paras.len() - same_end;
@@ -535,20 +566,33 @@ impl Doc {
         match line.block {
             Block::None => {}
             Block::Code => {
-                let (x, pad) = (line.indent - 14.0, 12.0);
+                let (x, pad) = (line.indent - 14.0, line.pad());
                 let r = Rect { x, y: p.y - pad, w: self.width - x, h: p.height + 2.0 * pad };
                 out.push((r, Decor::CodeBlock));
             }
-            Block::Quote => {
-                out.push((Rect { x: line.indent - 17.0, y: p.y, w: 3.0, h: p.height }, Decor::Line));
-            }
             Block::Rule => {
-                let y = p.y + p.height / 2.0;
-                out.push((Rect { x: 0.0, y, w: self.width, h: 1.0 }, Decor::Line));
+                let r = Rect { x: line.indent, y: p.y, w: self.width - line.indent, h: line.line_height };
+                out.push((r, Decor::Line));
             }
+            Block::Heading => {
+                let y = p.y + p.height + line.size * UNDER_HEADING;
+                out.push((Rect { x: line.indent, y, w: self.width - line.indent, h: 1.0 }, Decor::Line));
+            }
+        }
+        for quote in &line.quotes {
+            // Goes on from the line above when that is in the same quote.
+            let above = i.checked_sub(1).map(|i| &self.paras[i]).filter(|p| p.line.quotes.contains(quote));
+            let top = above.map_or(p.y - line.pad(), |a| a.y + a.height);
+            let bottom = p.y + p.height + line.pad();
+            out.push((Rect { x: quote.1, y: top, w: 4.0, h: bottom - top }, Decor::Line));
         }
         if let (Some(first), Some(last)) = (line.cells.first(), line.cells.last()) {
             let right = last.x + last.w;
+            if line.shaded {
+                // Below the line that the row above drew.
+                let r = Rect { x: first.x, y: p.y + 1.0, w: right - first.x, h: p.height - 1.0 };
+                out.insert(0, (r, Decor::Shade));
+            }
             let mut stroke = |x, y, w, h| out.push((Rect { x, y, w, h }, Decor::Line));
             if i == 0 || self.paras[i - 1].line.table != line.table {
                 stroke(first.x, p.y, right - first.x, 1.0);
@@ -567,18 +611,32 @@ pub enum Decor {
     /// Behind inline code.
     Code,
     CodeBlock,
+    /// Behind every other table row.
+    Shade,
     Line,
 }
 
+impl Line {
+    /// Space above and below the text that belongs to the block.
+    pub fn pad(&self) -> f32 {
+        if self.block == Block::Code { 12.0 } else { 0.0 }
+    }
+}
+
 impl Para {
-    /// The laid-out texts of this line (itself, or its table cells) and where they start.
+    /// The laid-out texts of this line (itself, or its table cells, and the bullet or
+    /// number) and where they start.
     pub fn parts(&self) -> impl Iterator<Item = (&Line, &Layout<Style>, f32, f32)> {
         let own = self.line.cells.is_empty().then_some((&self.line, &self.layout, self.line.indent, self.y));
         let cells = self.line.cells.iter().zip(&self.cells).map(|(c, layout)| {
             let spare = (c.w - 2.0 * CELL_X - layout.width()).max(0.0);
             (&c.line, layout, c.x + CELL_X + spare * c.align, self.y + CELL_Y)
         });
-        own.into_iter().chain(cells)
+        let marker = self.marker.iter().map(|(line, layout)| {
+            let gap = if line.text.ends_with('.') { 5.0 } else { 7.0 };
+            (line, layout, self.line.indent - gap - layout.width(), self.y)
+        });
+        own.into_iter().chain(cells).chain(marker)
     }
 }
 
